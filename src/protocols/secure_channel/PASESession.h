@@ -241,11 +241,17 @@ private:
     // Hybrid PQC: initiator ships a Kyber-768 pubkey in PBKDFParamRequest, responder answers with the
     // ciphertext in PBKDFParamResponse. Both messages feed mCommissioningHash, so SPAKE2+ key confirmation
     // authenticates them. The Kyber secret is used as HKDF salt in DeriveSecureSession.
-    Crypto::KyberKeypair mKyberKeypair;
-    Crypto::KyberPublicKey mKyberRemotePubKey;
-    Crypto::KyberSharedSecret mKyberSharedSecret;
-    bool mKyberRemotePubKeyValid = false;
-    bool mKyberSecretReady       = false;
+    // Heap-allocated per handshake: PASESession is embedded in the static Server, and ~4.8 KB of Kyber
+    // state in .bss overflows ESP32 DRAM.
+    struct KyberState
+    {
+        Crypto::KyberKeypair keypair;
+        Crypto::KyberPublicKey remotePubKey;
+        Crypto::KyberSharedSecret sharedSecret;
+        bool remotePubKeyValid = false;
+        bool secretReady       = false;
+    };
+    KyberState * mKyber = nullptr;
 #endif
 
     struct Spake2pErrorMsg
