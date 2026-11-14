@@ -156,6 +156,8 @@ extern "C" void app_main()
     measure_done_complete(); // force DONE idle at boot; measure_trigger_init() leaves it HIGH/busy
 #endif
 
+    ESP_LOGI(TAG, "HEAP app_main start: %u", (unsigned) esp_get_free_heap_size());
+
     // Initialize the ESP NVS layer.
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK)
@@ -191,6 +193,8 @@ extern "C" void app_main()
     }
 #endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
 
+    ESP_LOGI(TAG, "HEAP after WiFi stack init: %u", (unsigned) esp_get_free_heap_size());
+
     DeviceLayer::SetDeviceInfoProvider(&gExampleDeviceInfoProvider);
 
     CHIPDeviceManager & deviceMgr = CHIPDeviceManager::GetInstance();
@@ -200,6 +204,8 @@ extern "C" void app_main()
         ESP_LOGE(TAG, "device.Init() failed: %s", ErrorStr(error));
         return;
     }
+
+    ESP_LOGI(TAG, "HEAP after deviceMgr.Init (BLE/Matter stack): %u", (unsigned) esp_get_free_heap_size());
 
 #if CONFIG_ENABLE_ESP32_FACTORY_DATA_PROVIDER
     SetCommissionableDataProvider(&sFactoryDataProvider);

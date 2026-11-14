@@ -453,8 +453,10 @@
  *      The PacketBuffer ceiling used by CHIP_CRYPTO_PQC builds, on both socket and LwIP platforms.
  *
  *      Kyber-only (the default): Sigma2 carries the responder NOC/ICAC (~1 KB) plus a 1088-byte
- *      Kyber-768 ciphertext, and Sigma1 a 1184-byte Kyber-768 public key - ~2.4 KB, so 4096 is
- *      ample. With CHIP_CRYPTO_PQC_DILITHIUM the ephemeral Dilithium-3 public key (1952 bytes) and
+ *      Kyber-768 ciphertext, and Sigma1 a 1184-byte Kyber-768 public key. Measured on ESP32:
+ *      Sigma1 = 1384 B, Sigma2 = 1843 B, so 2304 (incl. header reserve) leaves ~400 B margin.
+ *      Do not over-size: on ESP32 PBUF_RAM every buffer costs this much contiguous heap, and at
+ *      4096 the Sigma2 send intermittently failed with "PacketBuffer: pool EMPTY". With CHIP_CRYPTO_PQC_DILITHIUM the ephemeral Dilithium-3 public key (1952 bytes) and
  *      signature (3309 bytes) push Sigma2 to ~7.7 KB, hence the larger ceiling.
  *
  *      Note this is also the per-buffer allocation size when packet buffers come from the lwIP heap
@@ -465,7 +467,7 @@
 #if CHIP_CRYPTO_PQC_DILITHIUM
 #define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX 10240
 #else
-#define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX 4096
+#define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX 2304
 #endif
 #endif /* CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX */
 

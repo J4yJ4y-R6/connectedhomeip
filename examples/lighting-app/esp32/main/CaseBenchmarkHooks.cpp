@@ -19,6 +19,9 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 
+#include "driver/uart.h"
+#include <platform/ConfigurationManager.h>
+
 #include "measure_trigger.h"
 
 // Generous headroom over the lighting-app's actual task count; verified at
@@ -69,6 +72,12 @@ void BenchEnd(const char * algorithm, const char * parameter, int kyberK)
     size_t heapMinFree     = esp_get_minimum_free_heap_size();
     size_t mainStackFree   = (size_t) uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);
 
+    // Stack high-water marks: sizes the CHIP/main stack cuts (heap budget).
+    // BenchEnd runs on the CHIP task, so mainStackFree above is the CHIP task's value.
+    size_t chipStackFree  = mainStackFree;
+    TaskHandle_t mainTask = xTaskGetHandle("main");
+    size_t appMainStackFree = mainTask ? (size_t) uxTaskGetStackHighWaterMark(mainTask) * sizeof(StackType_t) : 0;
+
     TaskStatus_t tasksAfter[CASE_BENCHMARK_MAX_TASKS];
     uint32_t totalRunTimeAfter;
     UBaseType_t taskCountAfter = uxTaskGetSystemState(tasksAfter, CASE_BENCHMARK_MAX_TASKS, &totalRunTimeAfter);
@@ -114,6 +123,8 @@ void BenchEnd(const char * algorithm, const char * parameter, int kyberK)
            (unsigned long) heapLargestFree,
            (unsigned long) heapMinFree,
            (unsigned long) mainStackFree);
+    measure_printf("MEASURE_STACK chip_stack_free=%lu app_main_stack_free=%lu\n", (unsigned long) chipStackFree,
+                   (unsigned long) appMainStackFree);
     measure_printf("MEASURE_CPU window_us=%lld total_runtime_delta=%lu idle_runtime_delta=%lu busy_pct=%u task_count=%lu\n",
            (long long) (doneUs - sStartUs),
            (unsigned long) totalRuntimeDelta,
@@ -122,7 +133,51 @@ void BenchEnd(const char * algorithm, const char * parameter, int kyberK)
            (unsigned long) taskCountAfter);
 }
 
+// The Matter shell only reads the console UART0; the Pi is wired to the
+// measure UART (UART2), so listen there for the one command measure.py sends.
+void MeasureUartRxTask(void *)
+{
+    static const char kCmd[] = "matter device factoryreset";
+    char line[64];
+    size_t len = 0;
+    for (;;)
+    {
+        uint8_t c;
+        if (uart_read_bytes(static_cast<uart_port_t>(MEASURE_UART_NUM), &c, 1, portMAX_DELAY) != 1)
+        {
+            continue;
+        }
+        if (c == '\r' || c == '\n')
+        {
+            line[len] = '\0';
+            if (strcmp(line, kCmd) == 0)
+            {
+                measure_printf("Performing factory reset (UART2) ...\n");
+                chip::DeviceLayer::ConfigurationMgr().InitiateFactoryReset();
+            }
+            len = 0;
+        }
+        else if (len < sizeof(line) - 1)
+        {
+            line[len++] = static_cast<char>(c);
+        }
+        else
+        {
+            len = 0; // overlong line: drop it
+        }
+    }
+}
+
 } // namespace
+
+extern "C" void MeasureStartUartRx(void)
+{
+    static bool sStarted;
+    if (!sStarted)
+    {
+        sStarted = xTaskCreate(MeasureUartRxTask, "measure_rx", 2560, nullptr, 5, nullptr) == pdPASS;
+    }
+}
 
 extern "C" void MatterCaseBenchmarkOnResponderSigma1Start(void)
 {
@@ -138,6 +193,8 @@ extern "C" void MatterCaseBenchmarkOnResponderSessionEstablished(void)
 #else
     BenchEnd("MATTER_CASE", "Classical-P256", 0);
 #endif
+    // Start the factory-reset listener only now, so it holds no heap during the handshakes.
+    MeasureStartUartRx();
 }
 
 extern "C" void MatterPaseBenchmarkOnResponderStart(void)
