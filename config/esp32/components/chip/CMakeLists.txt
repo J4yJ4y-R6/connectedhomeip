@@ -81,6 +81,10 @@ if(NOT DEFINED MATTERBENCH_PQC)
     set(MATTERBENCH_PQC TRUE)
 endif()
 chip_gn_arg_bool("chip_crypto_pqc"         ${MATTERBENCH_PQC})
+if(NOT DEFINED MATTERBENCH_PQC_DILITHIUM)
+    set(MATTERBENCH_PQC_DILITHIUM ${MATTERBENCH_PQC})
+endif()
+chip_gn_arg_bool("chip_crypto_pqc_dilithium" ${MATTERBENCH_PQC_DILITHIUM})
 
 if(NOT DEFINED MATTERBENCH_CASE_INSTRUMENTATION)
     set(MATTERBENCH_CASE_INSTRUMENTATION FALSE)
@@ -383,7 +387,8 @@ list(APPEND filter_out "-Iconfig")
 # These are defined for GN targets via their own `defines`; passing the app-level
 # -D copies too causes "redefined" errors (1 vs true).
 list(APPEND filter_out "-DCHIP_CASE_BENCHMARK=0" "-DCHIP_CASE_BENCHMARK=1"
-                       "-DCHIP_CRYPTO_PQC=0" "-DCHIP_CRYPTO_PQC=1")
+                       "-DCHIP_CRYPTO_PQC=0" "-DCHIP_CRYPTO_PQC=1"
+                       "-DCHIP_CRYPTO_PQC_DILITHIUM=0" "-DCHIP_CRYPTO_PQC_DILITHIUM=1")
 idf_build_get_property(config_dir CONFIG_DIR)
 target_compile_options(${COMPONENT_LIB} PRIVATE "-I${config_dir}")
 
