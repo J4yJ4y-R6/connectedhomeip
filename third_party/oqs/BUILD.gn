@@ -1,6 +1,6 @@
 # Standalone OQS implementation using:
-#   Kyber-768:    kyber-reference/ref/    (symlink to the pq-crystals reference tree)
-#   Dilithium-3:  dilithium-reference/ref/ (compiled with DILITHIUM_MODE=3)
+#   Kyber-512/768/1024: kyber-reference/ref/    (KYBER_K = chip_pqc_kyber_k)
+#   Dilithium-2/3/5:    dilithium-reference/ref/ (DILITHIUM_MODE = chip_pqc_dilithium_mode)
 # No BoringSSL dependency — portable C, works on ESP32 (mbedTLS) and Linux.
 
 # The pq-crystals reference code keeps its polynomial matrices in automatic
@@ -13,25 +13,33 @@ config("oqs_reference_stack_config") {
   cflags = [ "-Wno-error=stack-usage=" ]
 }
 
+import("//build_overrides/chip.gni")
+import("${chip_root}/src/crypto/crypto.gni")
+
 config("oqs_public_config") {
   include_dirs = [ "include" ]
+  defines = [
+    "CHIP_PQC_KYBER_K=${chip_pqc_kyber_k}",
+    "CHIP_PQC_DILITHIUM_MODE=${chip_pqc_dilithium_mode}",
+  ]
 }
 
 config("kyber_include_config") {
   include_dirs = [ "kyber-reference/ref" ]
+  defines = [ "KYBER_K=${chip_pqc_kyber_k}" ]
 }
 
 config("dilithium_include_config") {
   include_dirs = [ "dilithium-reference/ref" ]
-  defines = [ "DILITHIUM_MODE=3" ]
+  defines = [ "DILITHIUM_MODE=${chip_pqc_dilithium_mode}" ]
 }
 
-# Dilithium-3 as its own source_set. Both reference trees namespace every symbol
+# Dilithium (mode from chip_pqc_dilithium_mode) as its own source_set. Both reference trees namespace every symbol
 # they export (DILITHIUM_NAMESPACE / KYBER_NAMESPACE, and each ships its own
 # independently-namespaced fips202), so the two can be linked side by side with
 # no renaming. Each keeps its own fips202.c; do not put the two include dirs on
 # the same target or the quoted #include "fips202.h" resolves to the wrong one.
-source_set("dilithium3_ref") {
+source_set("dilithium_ref") {
   sources = [
     "dilithium-reference/ref/fips202.c",
     "dilithium-reference/ref/ntt.c",
@@ -79,5 +87,5 @@ static_library("oqs") {
     ":kyber_include_config",
     ":oqs_reference_stack_config",
   ]
-  deps = [ ":dilithium3_ref" ]
+  deps = [ ":dilithium_ref" ]
 }

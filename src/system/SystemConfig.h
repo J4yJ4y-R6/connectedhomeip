@@ -445,6 +445,12 @@
  *      The size of PacketBuffer structure does not need to be included in this value.
  */
 #include <crypto/CryptoBuildConfig.h>
+#ifndef CHIP_PQC_KYBER_K
+#define CHIP_PQC_KYBER_K 3
+#endif
+#ifndef CHIP_PQC_DILITHIUM_MODE
+#define CHIP_PQC_DILITHIUM_MODE 3
+#endif
 
 /**
  *  @def CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX
@@ -464,10 +470,28 @@
  *      PacketBuffer - keep it no larger than the largest message actually sent.
  */
 #ifndef CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX
-#if CHIP_CRYPTO_PQC_DILITHIUM
-#define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX 10240
+// Largest Sigma2 = classical part + Kyber ciphertext (+ Dilithium pubkey + signature). The classical
+// part is ~1.2 KB measured (2304 - 1088 for Kyber-768); with Dilithium 3.2 KB covers the same plus
+// margin. (Kyber ct, Dilithium pk + sig) per level: K=2 768 | K=3 1088 | K=4 1568; D2 3732 | D3 5261 | D5 7219.
+#if CHIP_PQC_KYBER_K == 2
+#define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 768
+#elif CHIP_PQC_KYBER_K == 4
+#define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 1568
 #else
-#define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX 2304
+#define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 1088
+#endif
+#if CHIP_PQC_DILITHIUM_MODE == 2
+#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 3732
+#elif CHIP_PQC_DILITHIUM_MODE == 5
+#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 7219
+#else
+#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 5261
+#endif
+#if CHIP_CRYPTO_PQC_DILITHIUM
+#define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX \
+    (3200 + CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ + CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_)
+#else
+#define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX (1216 + CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_)
 #endif
 #endif /* CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX */
 

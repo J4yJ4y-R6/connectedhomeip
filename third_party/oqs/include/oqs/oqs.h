@@ -28,9 +28,56 @@ typedef struct {
     const char *method_name;
 } OQS_SIG;
 
-/* Algorithm identifiers (placeholders) */
-#define OQS_KEM_alg_kyber_768 "KYBER_KEM_768"
-#define OQS_SIG_alg_dilithium_3 "DILITHIUM_SIG_3"
+/* Security level, selected at build time (GN: chip_pqc_kyber_k / chip_pqc_dilithium_mode).
+ * Kyber K: 2 = Kyber-512, 3 = Kyber-768, 4 = Kyber-1024. Dilithium mode: 2, 3 or 5. */
+#ifndef CHIP_PQC_KYBER_K
+#define CHIP_PQC_KYBER_K 3
+#endif
+#ifndef CHIP_PQC_DILITHIUM_MODE
+#define CHIP_PQC_DILITHIUM_MODE 3
+#endif
+
+#if CHIP_PQC_KYBER_K == 2
+#define OQS_KYBER_LEVEL 512
+#define OQS_KYBER_PK_BYTES 800
+#define OQS_KYBER_SK_BYTES 1632
+#define OQS_KYBER_CT_BYTES 768
+#elif CHIP_PQC_KYBER_K == 3
+#define OQS_KYBER_LEVEL 768
+#define OQS_KYBER_PK_BYTES 1184
+#define OQS_KYBER_SK_BYTES 2400
+#define OQS_KYBER_CT_BYTES 1088
+#elif CHIP_PQC_KYBER_K == 4
+#define OQS_KYBER_LEVEL 1024
+#define OQS_KYBER_PK_BYTES 1568
+#define OQS_KYBER_SK_BYTES 3168
+#define OQS_KYBER_CT_BYTES 1568
+#else
+#error "CHIP_PQC_KYBER_K must be 2, 3 or 4"
+#endif
+
+#if CHIP_PQC_DILITHIUM_MODE == 2
+#define OQS_DILITHIUM_PK_BYTES 1312
+#define OQS_DILITHIUM_SK_BYTES 2560
+#define OQS_DILITHIUM_SIG_BYTES 2420
+#elif CHIP_PQC_DILITHIUM_MODE == 3
+#define OQS_DILITHIUM_PK_BYTES 1952
+#define OQS_DILITHIUM_SK_BYTES 4032
+#define OQS_DILITHIUM_SIG_BYTES 3309
+#elif CHIP_PQC_DILITHIUM_MODE == 5
+#define OQS_DILITHIUM_PK_BYTES 2592
+#define OQS_DILITHIUM_SK_BYTES 4896
+#define OQS_DILITHIUM_SIG_BYTES 4627
+#else
+#error "CHIP_PQC_DILITHIUM_MODE must be 2, 3 or 5"
+#endif
+
+#define OQS_PQC_STR_(x) #x
+#define OQS_PQC_STR(x) OQS_PQC_STR_(x)
+
+/* Algorithm identifiers for the selected level */
+#define OQS_KEM_alg_kyber "KYBER_KEM_" OQS_PQC_STR(OQS_KYBER_LEVEL)
+#define OQS_SIG_alg_dilithium "DILITHIUM_SIG_" OQS_PQC_STR(CHIP_PQC_DILITHIUM_MODE)
 
 /* KEM API (minimal subset) */
 OQS_KEM *OQS_KEM_new(const char *method_name);

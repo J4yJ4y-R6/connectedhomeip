@@ -770,7 +770,7 @@ CHIP_ERROR CASESession::SendSigma1()
 
 #if CHIP_CRYPTO_PQC
     // Hybrid PQC: generate Kyber-768 keypair and ship its public key in Sigma1.
-    ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: generating Kyber-768 initiator keypair");
+    ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: generating " CHIP_PQC_KYBER_NAME " initiator keypair");
     ReturnErrorOnFailure(mKyberKeypair.Initialize());
     mKyberKeypairInitialized = true;
     ReturnErrorOnFailure(mKyberKeypair.Pubkey(mKyberLocalPubKey));
@@ -1118,7 +1118,7 @@ CASESession::NextStep CASESession::HandleSigma1(System::PacketBufferHandle && ms
 #if CHIP_CRYPTO_PQC
     if (parsedSigma1.initiatorKyberPubKeyPresent)
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: peer (initiator) Kyber-768 pubkey received (%u bytes)",
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: peer (initiator) " CHIP_PQC_KYBER_NAME " pubkey received (%u bytes)",
                         static_cast<unsigned>(parsedSigma1.initiatorKyberPubKey.size()));
         ReturnErrorVariantOnFailure(NextStep,
                                     mKyberRemotePubKey.SetBytes(parsedSigma1.initiatorKyberPubKey.data(),
@@ -1128,7 +1128,7 @@ CASESession::NextStep CASESession::HandleSigma1(System::PacketBufferHandle && ms
     else
     {
         ChipLogProgress(SecureChannel,
-                        "[PQC] CASE Sigma1: peer did not advertise Kyber-768 pubkey; running classical-only handshake");
+                        "[PQC] CASE Sigma1: peer did not advertise " CHIP_PQC_KYBER_NAME " pubkey; running classical-only handshake");
     }
 #endif
 
@@ -1264,7 +1264,7 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 #if CHIP_CRYPTO_PQC
     if (mKyberRemotePubKeyValid)
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: encapsulating to initiator's Kyber-768 pubkey");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: encapsulating to initiator's " CHIP_PQC_KYBER_NAME " pubkey");
         ReturnErrorOnFailure(mKyberKeypair.Encapsulate(mKyberRemotePubKey, mKyberCiphertext, sizeof(mKyberCiphertext),
                                                        mKyberSharedSecret));
         mKyberSecretReady               = true;
@@ -1311,7 +1311,7 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
         // Generate the ephemeral Dilithium-3 keypair and sign the same TBS data. The pubkey and
         // signature are serialized into TBE2 below so the initiator can verify them peer-to-peer.
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: signing TBSData2 with ephemeral Dilithium-3");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: signing TBSData2 with ephemeral " CHIP_PQC_DILITHIUM_NAME "");
         ReturnErrorOnFailure(responderDilithiumKp.Initialize());
         ReturnErrorOnFailure(responderDilithiumKp.Sign(msgR2SignedSpan.data(), msgR2SignedSpan.size(), responderDilithiumSig));
         ReturnErrorOnFailure(responderDilithiumKp.Pubkey(responderDilithiumPubKey));
@@ -1620,7 +1620,7 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
 #if CHIP_CRYPTO_PQC
     if (parsedSigma2.kyberCiphertextPresent && mKyberKeypairInitialized)
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: decapsulating Kyber-768 ciphertext from responder");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: decapsulating " CHIP_PQC_KYBER_NAME " ciphertext from responder");
         ReturnErrorOnFailure(mKyberKeypair.Decapsulate(parsedSigma2.kyberCiphertext.data(), parsedSigma2.kyberCiphertext.size(),
                                                        mKyberSharedSecret));
         mKyberSecretReady = true;
@@ -1629,7 +1629,7 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
     else
     {
         ChipLogProgress(SecureChannel,
-                        "[PQC] CASE Sigma2: no Kyber-768 ciphertext from peer; staying on classical-only secret");
+                        "[PQC] CASE Sigma2: no " CHIP_PQC_KYBER_NAME " ciphertext from peer; staying on classical-only secret");
     }
 #endif
 
@@ -1697,14 +1697,14 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
     if (parsedSigma2TBEData.dilithiumPresent)
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: verifying responder's Dilithium-3 signature over TBSData2");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: verifying responder's " CHIP_PQC_DILITHIUM_NAME " signature over TBSData2");
         Crypto::DilithiumKeypair verifier;
         ReturnErrorOnFailure(verifier.Verify(parsedSigma2TBEData.dilithiumPubKey, msgR2SignedSpan.data(),
                                              msgR2SignedSpan.size(), parsedSigma2TBEData.dilithiumSignature));
     }
     else
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: responder did not advertise Dilithium-3 signature");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: responder did not advertise " CHIP_PQC_DILITHIUM_NAME " signature");
     }
 #endif
 
@@ -1976,7 +1976,7 @@ CHIP_ERROR CASESession::SendSigma3b(SendSigma3Data & data, bool & cancel)
     // Sign TBSData3 with an ephemeral Dilithium-3 keypair; pubkey + signature are serialized into
     // TBE3 below so the responder can verify peer-to-peer alongside ECDSA.
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: signing TBSData3 with ephemeral Dilithium-3");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: signing TBSData3 with ephemeral " CHIP_PQC_DILITHIUM_NAME "");
         Crypto::DilithiumKeypair dilithiumKp;
         ReturnErrorOnFailure(dilithiumKp.Initialize());
         ReturnErrorOnFailure(dilithiumKp.Sign(data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(), data.dilithiumSignature));
@@ -2359,14 +2359,14 @@ CHIP_ERROR CASESession::HandleSigma3b(HandleSigma3Data & data, bool & cancel)
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
     if (data.dilithiumPresent)
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: verifying initiator's Dilithium-3 signature over TBSData3");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: verifying initiator's " CHIP_PQC_DILITHIUM_NAME " signature over TBSData3");
         Crypto::DilithiumKeypair verifier;
         ReturnErrorOnFailure(verifier.Verify(data.dilithiumPubKey, data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(),
                                              data.dilithiumSignature));
     }
     else
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: initiator did not advertise Dilithium-3 signature");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: initiator did not advertise " CHIP_PQC_DILITHIUM_NAME " signature");
     }
 #endif
 
@@ -2452,7 +2452,7 @@ CHIP_ERROR CASESession::MixKyberSharedSecretIntoMainSecret()
     ReturnErrorOnFailure(mSharedSecret.SetLength(sizeof(mixed)));
     memcpy(mSharedSecret.Bytes(), mixed, sizeof(mixed));
 
-    ChipLogProgress(SecureChannel, "[PQC] CASE: mixed Kyber-768 shared secret into session-key input material");
+    ChipLogProgress(SecureChannel, "[PQC] CASE: mixed " CHIP_PQC_KYBER_NAME " shared secret into session-key input material");
     return CHIP_NO_ERROR;
 }
 #endif

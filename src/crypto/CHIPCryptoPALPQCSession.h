@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "CHIPCryptoPALPQC.h"
 #include <lib/core/CHIPError.h>
 #include <lib/support/Span.h>
 
@@ -46,7 +47,7 @@ struct HybridSharedSecret
 struct HybridPublicKey
 {
     static constexpr size_t ECDH_PUBKEY_SIZE = 65;      // P-256 uncompressed
-    static constexpr size_t KYBER_PUBKEY_SIZE = 1184;   // Kyber-768
+    static constexpr size_t KYBER_PUBKEY_SIZE = kKyber_PublicKey_Length;
     static constexpr size_t TOTAL_SIZE = ECDH_PUBKEY_SIZE + KYBER_PUBKEY_SIZE; // 1249 bytes
     
     uint8_t bytes[TOTAL_SIZE];

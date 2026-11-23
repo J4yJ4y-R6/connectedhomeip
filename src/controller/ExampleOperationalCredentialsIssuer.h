@@ -37,6 +37,11 @@
 #include <lib/support/CodeUtils.h>
 #include <lib/support/Span.h>
 
+// Build-time switch (GN arg chip_example_omit_icac): issue NOCs straight from the RCAC, no ICAC.
+#ifndef CHIP_CONFIG_EXAMPLE_OMIT_ICAC
+#define CHIP_CONFIG_EXAMPLE_OMIT_ICAC 0
+#endif
+
 namespace chip {
 namespace Controller {
 
@@ -125,7 +130,7 @@ private:
     NodeId mNextAvailableNodeId          = 1;
     PersistentStorageDelegate * mStorage = nullptr;
     bool mUseMaximallySizedCerts         = false;
-    bool mAlwaysOmitIcac                 = false;
+    bool mAlwaysOmitIcac                 = CHIP_CONFIG_EXAMPLE_OMIT_ICAC;
 
     NodeId mNextRequestedNodeId = 1;
     FabricId mNextFabricId      = 1;

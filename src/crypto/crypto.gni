@@ -57,6 +57,19 @@ declare_args() {
   # key - the part that actually provides post-quantum protection - is
   # unaffected by this switch. Both peers must agree on the setting.
   chip_crypto_pqc_dilithium = false
+
+  # PQC security level. Kyber: 2 = Kyber-512, 3 = Kyber-768, 4 = Kyber-1024.
+  # Dilithium: 2, 3 or 5. Both peers must be built with the same values.
+  chip_pqc_kyber_k = 3
+  chip_pqc_dilithium_mode = 3
+
+  # Example operational credentials issuer (chip-tool, tests) signs the NOC
+  # directly with the RCAC, so CASE Sigma2/Sigma3 carry no ICAC.
+  chip_example_omit_icac = false
+
+  # Establish CASE sessions over TCP (Matter 1.4 large-payload transport) instead
+  # of UDP, so PQC handshake messages are not IP-fragmented. PASE stays on UDP.
+  chip_pqc_use_tcp = false
   # If building with an external PQC provider (liboqs or custom), set to true
   chip_external_pqc = false
 }

@@ -21,6 +21,13 @@
 #if __has_include(<oqs/oqs.h>)
 #define HAVE_OQS 1
 #include <oqs/oqs.h>
+static_assert(chip::Crypto::kKyber_PublicKey_Length == OQS_KYBER_PK_BYTES && chip::Crypto::kKyber_PrivateKey_Length == OQS_KYBER_SK_BYTES &&
+                  chip::Crypto::kKyber_Ciphertext_Length == OQS_KYBER_CT_BYTES,
+              "Kyber sizes in CHIPCryptoPALPQC.h disagree with oqs.h");
+static_assert(chip::Crypto::kDilithium_PublicKey_Length == OQS_DILITHIUM_PK_BYTES &&
+                  chip::Crypto::kDilithium_PrivateKey_Length == OQS_DILITHIUM_SK_BYTES &&
+                  chip::Crypto::kDilithium_Signature_Length == OQS_DILITHIUM_SIG_BYTES,
+              "Dilithium sizes in CHIPCryptoPALPQC.h disagree with oqs.h");
 #else
 #define HAVE_OQS 0
 #endif
@@ -44,7 +51,11 @@ namespace Crypto {
 // ---------------------------------------------------------------------------
 
 #ifndef CHIP_PQC_DILITHIUM_STACK_SIZE
+#if CHIP_PQC_DILITHIUM_MODE == 5
+#define CHIP_PQC_DILITHIUM_STACK_SIZE (144 * 1024) // 8x7 matrix; mode 3 measured ~78 KB. Not yet measured for mode 5.
+#else
 #define CHIP_PQC_DILITHIUM_STACK_SIZE (96 * 1024)
+#endif
 #endif
 
 #ifdef ESP_PLATFORM
@@ -117,13 +128,13 @@ static CHIP_ERROR RunOnDeepStack(CHIP_ERROR (*fn)(void * ctx), void * ctx)
 CHIP_ERROR KyberKeypair::Initialize()
 {
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Initialize() - generating keypair");
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - generating keypair");
     
     // Generate Kyber KEM keypair using liboqs
-    OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber_768);
+    OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber);
     if (kem == nullptr)
     {
-        ChipLogError(Crypto, "[PQC] Kyber-768 Initialize() - OQS_KEM_new failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - OQS_KEM_new failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -134,7 +145,7 @@ CHIP_ERROR KyberKeypair::Initialize()
         OQS_KEM_free(kem);
         free(pub);
         free(priv);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Initialize() - malloc failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - malloc failed");
         return CHIP_ERROR_NO_MEMORY;
     }
 
@@ -143,7 +154,7 @@ CHIP_ERROR KyberKeypair::Initialize()
         free(pub);
         free(priv);
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Initialize() - keypair generation failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - keypair generation failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -156,12 +167,12 @@ CHIP_ERROR KyberKeypair::Initialize()
     free(pub);
     free(priv);
     OQS_KEM_free(kem);
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Initialize() - SUCCESS (pk=%zu, sk=%zu)", copy_pub, copy_priv);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - SUCCESS (pk=%zu, sk=%zu)", copy_pub, copy_priv);
     return CHIP_NO_ERROR;
 #else
     (void)mPublic;
     (void)mPrivate;
-    ChipLogError(Crypto, "[PQC] Kyber-768 Initialize() - HAVE_OQS not defined");
+    ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - HAVE_OQS not defined");
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 #endif
 }
@@ -170,20 +181,20 @@ CHIP_ERROR KyberKeypair::Encapsulate(const KyberPublicKey & pub, uint8_t * ciphe
                                      KyberSharedSecret & out_secret) const
 {
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Encapsulate() - ct_len=%zu", ciphertext_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - ct_len=%zu", ciphertext_len);
     
     // Use Kyber-768 KEM
-    OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber_768);
+    OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber);
     if (kem == nullptr)
     {
-        ChipLogError(Crypto, "[PQC] Kyber-768 Encapsulate() - OQS_KEM_new failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - OQS_KEM_new failed");
         return CHIP_ERROR_INTERNAL;
     }
 
     if (ciphertext_len < static_cast<size_t>(kem->length_ciphertext))
     {
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Encapsulate() - buffer too small (need %d, have %zu)",
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - buffer too small (need %d, have %zu)",
                      kem->length_ciphertext, ciphertext_len);
         return CHIP_ERROR_BUFFER_TOO_SMALL;
     }
@@ -192,7 +203,7 @@ CHIP_ERROR KyberKeypair::Encapsulate(const KyberPublicKey & pub, uint8_t * ciphe
     if (!shared)
     {
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Encapsulate() - malloc failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - malloc failed");
         return CHIP_ERROR_NO_MEMORY;
     }
 
@@ -200,7 +211,7 @@ CHIP_ERROR KyberKeypair::Encapsulate(const KyberPublicKey & pub, uint8_t * ciphe
     {
         free(shared);
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Encapsulate() - encapsulation failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - encapsulation failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -211,21 +222,21 @@ CHIP_ERROR KyberKeypair::Encapsulate(const KyberPublicKey & pub, uint8_t * ciphe
     {
         free(shared);
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Encapsulate() - SetLength failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - SetLength failed");
         return setLenErr;
     }
     memcpy(out_secret.Bytes(), shared, copy_len);
 
     free(shared);
     OQS_KEM_free(kem);
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Encapsulate() - SUCCESS (shared_secret=%zu)", copy_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - SUCCESS (shared_secret=%zu)", copy_len);
     return CHIP_NO_ERROR;
 #else
     (void)pub;
     (void)ciphertext;
     (void)ciphertext_len;
     (void)out_secret;
-    ChipLogError(Crypto, "[PQC] Kyber-768 Encapsulate() - HAVE_OQS not defined");
+    ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - HAVE_OQS not defined");
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 #endif
 }
@@ -233,12 +244,12 @@ CHIP_ERROR KyberKeypair::Encapsulate(const KyberPublicKey & pub, uint8_t * ciphe
 CHIP_ERROR KyberKeypair::Decapsulate(const uint8_t * ciphertext, size_t ciphertext_len, KyberSharedSecret & out_secret) const
 {
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Decapsulate() - ct_len=%zu", ciphertext_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - ct_len=%zu", ciphertext_len);
     
-    OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber_768);
+    OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber);
     if (kem == nullptr)
     {
-        ChipLogError(Crypto, "[PQC] Kyber-768 Decapsulate() - OQS_KEM_new failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - OQS_KEM_new failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -246,7 +257,7 @@ CHIP_ERROR KyberKeypair::Decapsulate(const uint8_t * ciphertext, size_t cipherte
     if (!shared)
     {
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Decapsulate() - malloc failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - malloc failed");
         return CHIP_ERROR_NO_MEMORY;
     }
 
@@ -254,7 +265,7 @@ CHIP_ERROR KyberKeypair::Decapsulate(const uint8_t * ciphertext, size_t cipherte
     {
         free(shared);
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Decapsulate() - decapsulation failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - decapsulation failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -264,20 +275,20 @@ CHIP_ERROR KyberKeypair::Decapsulate(const uint8_t * ciphertext, size_t cipherte
     {
         free(shared);
         OQS_KEM_free(kem);
-        ChipLogError(Crypto, "[PQC] Kyber-768 Decapsulate() - SetLength failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - SetLength failed");
         return setLenErr;
     }
     memcpy(out_secret.Bytes(), shared, copy_len);
 
     free(shared);
     OQS_KEM_free(kem);
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Decapsulate() - SUCCESS (shared_secret=%zu)", copy_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - SUCCESS (shared_secret=%zu)", copy_len);
     return CHIP_NO_ERROR;
 #else
     (void)ciphertext;
     (void)ciphertext_len;
     (void)out_secret;
-    ChipLogError(Crypto, "[PQC] Kyber-768 Decapsulate() - HAVE_OQS not defined");
+    ChipLogError(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Decapsulate() - HAVE_OQS not defined");
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 #endif
 }
@@ -305,7 +316,7 @@ CHIP_ERROR KyberKeypair::Pubkey(KyberPublicKey & out_pub) const
 
 void KyberKeypair::Clear()
 {
-    ChipLogProgress(Crypto, "[PQC] Kyber-768 Clear() - wiping sensitive keys");
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Clear() - wiping sensitive keys");
     ClearSecretData(mPrivate);
     ClearSecretData(mPublic);
 }
@@ -326,12 +337,12 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
     uint8_t * mPublic     = a.pub;
     uint8_t * mPrivate    = a.priv;
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] Dilithium-3 Initialize() - generating keypair");
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - generating keypair");
     
-    OQS_SIG * sig = OQS_SIG_new(OQS_SIG_alg_dilithium_3);
+    OQS_SIG * sig = OQS_SIG_new(OQS_SIG_alg_dilithium);
     if (sig == nullptr)
     {
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Initialize() - OQS_SIG_new failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - OQS_SIG_new failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -342,7 +353,7 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
         OQS_SIG_free(sig);
         free(pub);
         free(priv);
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Initialize() - malloc failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - malloc failed");
         return CHIP_ERROR_NO_MEMORY;
     }
 
@@ -351,7 +362,7 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
         free(pub);
         free(priv);
         OQS_SIG_free(sig);
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Initialize() - keypair generation failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - keypair generation failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -363,7 +374,7 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
     free(pub);
     free(priv);
     OQS_SIG_free(sig);
-    ChipLogProgress(Crypto, "[PQC] Dilithium-3 Initialize() - SUCCESS (pk=%zu, sk=%zu)", copy_pub, copy_priv);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - SUCCESS (pk=%zu, sk=%zu)", copy_pub, copy_priv);
     return CHIP_NO_ERROR;
 #else
     (void)mPublic;
@@ -409,12 +420,12 @@ static CHIP_ERROR DilithiumSignOnStack(void * ctx)
     const size_t msg_len          = a.msg_len;
     DilithiumSignature & out_sig  = *a.out_sig;
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] Dilithium-3 Sign() - signing %zu-byte message", msg_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - signing %zu-byte message", msg_len);
     
-    OQS_SIG * sig = OQS_SIG_new(OQS_SIG_alg_dilithium_3);
+    OQS_SIG * sig = OQS_SIG_new(OQS_SIG_alg_dilithium);
     if (sig == nullptr)
     {
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Sign() - OQS_SIG_new failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - OQS_SIG_new failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -423,7 +434,7 @@ static CHIP_ERROR DilithiumSignOnStack(void * ctx)
     if (!signed_msg)
     {
         OQS_SIG_free(sig);
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Sign() - malloc failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - malloc failed");
         return CHIP_ERROR_NO_MEMORY;
     }
 
@@ -431,7 +442,7 @@ static CHIP_ERROR DilithiumSignOnStack(void * ctx)
     {
         free(signed_msg);
         OQS_SIG_free(sig);
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Sign() - signing failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - signing failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -441,14 +452,14 @@ static CHIP_ERROR DilithiumSignOnStack(void * ctx)
     {
         free(signed_msg);
         OQS_SIG_free(sig);
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Sign() - SetLength failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - SetLength failed");
         return setLenErr;
     }
     memcpy(out_sig.Bytes(), signed_msg, copy_len);
 
     free(signed_msg);
     OQS_SIG_free(sig);
-    ChipLogProgress(Crypto, "[PQC] Dilithium-3 Sign() - SUCCESS (signature=%zu bytes)", copy_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - SUCCESS (signature=%zu bytes)", copy_len);
     return CHIP_NO_ERROR;
 #else
     (void)msg;
@@ -482,12 +493,12 @@ static CHIP_ERROR DilithiumVerifyOnStack(void * ctx)
     const size_t msg_len           = a.msg_len;
     const DilithiumSignature & sig = *a.sig;
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] Dilithium-3 Verify() - verifying %zu-byte message with %zu-byte signature", msg_len, sig.Length());
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Verify() - verifying %zu-byte message with %zu-byte signature", msg_len, sig.Length());
     
-    OQS_SIG * verifier = OQS_SIG_new(OQS_SIG_alg_dilithium_3);
+    OQS_SIG * verifier = OQS_SIG_new(OQS_SIG_alg_dilithium);
     if (verifier == nullptr)
     {
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Verify() - OQS_SIG_new failed");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Verify() - OQS_SIG_new failed");
         return CHIP_ERROR_INTERNAL;
     }
 
@@ -496,12 +507,12 @@ static CHIP_ERROR DilithiumVerifyOnStack(void * ctx)
     
     if (rc == OQS_SUCCESS)
     {
-        ChipLogProgress(Crypto, "[PQC] Dilithium-3 Verify() - SUCCESS (signature valid)");
+        ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Verify() - SUCCESS (signature valid)");
         return CHIP_NO_ERROR;
     }
     else
     {
-        ChipLogError(Crypto, "[PQC] Dilithium-3 Verify() - FAILED (signature invalid)");
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Verify() - FAILED (signature invalid)");
         return CHIP_ERROR_INVALID_SIGNATURE;
     }
 #else

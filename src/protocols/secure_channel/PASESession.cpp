@@ -350,7 +350,7 @@ CHIP_ERROR PASESession::DeriveSecureSession(CryptoContext & session)
     {
         // HKDF-Extract(salt = Kyber secret, IKM = SPAKE2+ Ke) binds the session keys to both exchanges.
         salt = ByteSpan(mKyber->sharedSecret.ConstBytes(), mKyber->sharedSecret.Length());
-        ChipLogProgress(SecureChannel, "[PQC] PASE: mixed Kyber-768 shared secret into session-key derivation");
+        ChipLogProgress(SecureChannel, "[PQC] PASE: mixed " CHIP_PQC_KYBER_NAME " shared secret into session-key derivation");
     }
 #endif
     ReturnErrorOnFailure(session.InitFromSecret(keystore, hkdfKey.KeyHandle(), salt,
@@ -416,7 +416,7 @@ CHIP_ERROR PASESession::SendPBKDFParamRequest()
 
 #if CHIP_CRYPTO_PQC
     {
-        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: sending Kyber-768 initiator pubkey");
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: sending " CHIP_PQC_KYBER_NAME " initiator pubkey");
         mKyber = chip::Platform::New<KyberState>();
         VerifyOrReturnError(mKyber != nullptr, CHIP_ERROR_NO_MEMORY);
         KyberPublicKey kyberPub;
@@ -503,12 +503,12 @@ CHIP_ERROR PASESession::HandlePBKDFParamRequest(System::PacketBufferHandle && ms
         VerifyOrExit(mKyber != nullptr, err = CHIP_ERROR_NO_MEMORY);
         SuccessOrExit(err = mKyber->remotePubKey.SetBytes(kyberPub.data(), kyberPub.size()));
         mKyber->remotePubKeyValid = true;
-        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: peer (initiator) Kyber-768 pubkey received");
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: peer (initiator) " CHIP_PQC_KYBER_NAME " pubkey received");
         err = tlvReader.Next();
     }
     else
     {
-        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: peer sent no Kyber-768 pubkey; classical-only PASE");
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: peer sent no " CHIP_PQC_KYBER_NAME " pubkey; classical-only PASE");
     }
 #endif
 
@@ -587,7 +587,7 @@ CHIP_ERROR PASESession::SendPBKDFParamResponse(ByteSpan initiatorRandom, bool in
 #if CHIP_CRYPTO_PQC
     if (mKyber != nullptr && mKyber->remotePubKeyValid)
     {
-        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: encapsulating to initiator's Kyber-768 pubkey");
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: encapsulating to initiator's " CHIP_PQC_KYBER_NAME " pubkey");
         uint8_t kyberCiphertext[kKyber_Ciphertext_Length];
         ReturnErrorOnFailure(
             mKyber->keypair.Encapsulate(mKyber->remotePubKey, kyberCiphertext, sizeof(kyberCiphertext), mKyber->sharedSecret));
@@ -692,13 +692,13 @@ CHIP_ERROR PASESession::HandlePBKDFParamResponse(System::PacketBufferHandle && m
         SuccessOrExit(err = tlvReader.Get(kyberCiphertext));
         VerifyOrExit(kyberCiphertext.size() == kKyber_Ciphertext_Length, err = CHIP_ERROR_INVALID_TLV_ELEMENT);
         VerifyOrExit(mKyber != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
-        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: decapsulating Kyber-768 ciphertext from responder");
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: decapsulating " CHIP_PQC_KYBER_NAME " ciphertext from responder");
         SuccessOrExit(err = mKyber->keypair.Decapsulate(kyberCiphertext.data(), kyberCiphertext.size(), mKyber->sharedSecret));
         mKyber->secretReady = true;
     }
     else
     {
-        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: no Kyber-768 ciphertext from peer; classical-only PASE");
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: no " CHIP_PQC_KYBER_NAME " ciphertext from peer; classical-only PASE");
     }
 #endif
 

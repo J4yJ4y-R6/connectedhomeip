@@ -85,6 +85,15 @@ if(NOT DEFINED MATTERBENCH_PQC_DILITHIUM)
     set(MATTERBENCH_PQC_DILITHIUM ${MATTERBENCH_PQC})
 endif()
 chip_gn_arg_bool("chip_crypto_pqc_dilithium" ${MATTERBENCH_PQC_DILITHIUM})
+# PQC level: Kyber K = 2/3/4 (512/768/1024), Dilithium mode = 2/3/5
+if(NOT DEFINED MATTERBENCH_PQC_KYBER_K)
+    set(MATTERBENCH_PQC_KYBER_K 3)
+endif()
+if(NOT DEFINED MATTERBENCH_PQC_DILITHIUM_MODE)
+    set(MATTERBENCH_PQC_DILITHIUM_MODE 3)
+endif()
+chip_gn_arg_append("chip_pqc_kyber_k"       ${MATTERBENCH_PQC_KYBER_K})
+chip_gn_arg_append("chip_pqc_dilithium_mode" ${MATTERBENCH_PQC_DILITHIUM_MODE})
 
 if(NOT DEFINED MATTERBENCH_CASE_INSTRUMENTATION)
     set(MATTERBENCH_CASE_INSTRUMENTATION FALSE)
@@ -388,7 +397,9 @@ list(APPEND filter_out "-Iconfig")
 # -D copies too causes "redefined" errors (1 vs true).
 list(APPEND filter_out "-DCHIP_CASE_BENCHMARK=0" "-DCHIP_CASE_BENCHMARK=1"
                        "-DCHIP_CRYPTO_PQC=0" "-DCHIP_CRYPTO_PQC=1"
-                       "-DCHIP_CRYPTO_PQC_DILITHIUM=0" "-DCHIP_CRYPTO_PQC_DILITHIUM=1")
+                       "-DCHIP_CRYPTO_PQC_DILITHIUM=0" "-DCHIP_CRYPTO_PQC_DILITHIUM=1"
+                       "-DCHIP_PQC_KYBER_K=2" "-DCHIP_PQC_KYBER_K=3" "-DCHIP_PQC_KYBER_K=4"
+                       "-DCHIP_PQC_DILITHIUM_MODE=2" "-DCHIP_PQC_DILITHIUM_MODE=3" "-DCHIP_PQC_DILITHIUM_MODE=5")
 idf_build_get_property(config_dir CONFIG_DIR)
 target_compile_options(${COMPONENT_LIB} PRIVATE "-I${config_dir}")
 
