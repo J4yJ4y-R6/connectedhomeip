@@ -29,12 +29,12 @@ typedef struct {
 } OQS_SIG;
 
 /* Security level, selected at build time (GN: chip_pqc_kyber_k / chip_pqc_dilithium_mode).
- * Kyber K: 2 = Kyber-512, 3 = Kyber-768, 4 = Kyber-1024. Dilithium mode: 2, 3 or 5. */
+ * Kyber K: 2 = ML-KEM-512, 3 = ML-KEM-768, 4 = ML-KEM-1024. Dilithium mode: 2/3/5 = ML-DSA-44/65/87. */
 #ifndef CHIP_PQC_KYBER_K
-#define CHIP_PQC_KYBER_K 3
+#define CHIP_PQC_KYBER_K 2
 #endif
 #ifndef CHIP_PQC_DILITHIUM_MODE
-#define CHIP_PQC_DILITHIUM_MODE 3
+#define CHIP_PQC_DILITHIUM_MODE 2
 #endif
 
 #if CHIP_PQC_KYBER_K == 2
@@ -57,14 +57,17 @@ typedef struct {
 #endif
 
 #if CHIP_PQC_DILITHIUM_MODE == 2
+#define OQS_MLDSA_LEVEL 44
 #define OQS_DILITHIUM_PK_BYTES 1312
 #define OQS_DILITHIUM_SK_BYTES 2560
 #define OQS_DILITHIUM_SIG_BYTES 2420
 #elif CHIP_PQC_DILITHIUM_MODE == 3
+#define OQS_MLDSA_LEVEL 65
 #define OQS_DILITHIUM_PK_BYTES 1952
 #define OQS_DILITHIUM_SK_BYTES 4032
 #define OQS_DILITHIUM_SIG_BYTES 3309
 #elif CHIP_PQC_DILITHIUM_MODE == 5
+#define OQS_MLDSA_LEVEL 87
 #define OQS_DILITHIUM_PK_BYTES 2592
 #define OQS_DILITHIUM_SK_BYTES 4896
 #define OQS_DILITHIUM_SIG_BYTES 4627

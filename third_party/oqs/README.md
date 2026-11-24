@@ -44,8 +44,13 @@ To build with actual post-quantum crypto:
 
 ## Algorithms Supported (in this integration)
 
-- **Kyber-768** — NIST Level 3 KEM, used for key establishment (replaces ECDH)
-- **Dilithium-3** — NIST Level 3 signature scheme (replaces ECDSA-P256)
+Implementations come from PQClean via symlinks (`pqclean/`, `mlkem-opt/`), see `BUILD.gn`.
+
+- **ML-KEM-512/768/1024** (FIPS 203, `chip_pqc_kyber_k` = 2/3/4, default 512): PQClean `clean`;
+  on ESP32 with the low-stack `mlkem-opt` IND-CPA/KEM layer and Keccak in IRAM
+- **ML-DSA-44/65/87** (FIPS 204, `chip_pqc_dilithium_mode` = 2/3/5, default 44): mldsa-native (`mldsa-native/` -> liboqs's vendored copy,
+  config in `mldsa_config/mldsa_config.h`); `MLD_CONFIG_REDUCE_RAM` on ESP32 (sign ~20 KB stack
+  instead of ~56 KB), run inline on the CHIP task
 
 ## Known Limitations
 

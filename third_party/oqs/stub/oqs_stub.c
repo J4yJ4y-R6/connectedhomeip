@@ -1,9 +1,9 @@
-/* Real liboqs API implementation using the reference Kyber and Dilithium
- * implementations. Both are pure portable C (no BoringSSL dependency).
+/* liboqs-style API over PQClean ML-KEM (FIPS 203) and mldsa-native ML-DSA (FIPS 204).
+ * Pure portable C (no BoringSSL dependency); on ESP32 ML-KEM uses the mlkem-opt layer.
  * The level is selected at build time (see oqs.h: CHIP_PQC_KYBER_K, CHIP_PQC_DILITHIUM_MODE).
  *
- * Kyber:     kyber-reference/ref/  (pqcrystals_kyber{512,768,1024}_ref_*)
- * Dilithium: dilithium-reference/ref/ (pqcrystals_dilithium{2,3,5}_ref_*)
+ * KEM: PQCLEAN_MLKEM{512,768,1024}_CLEAN_crypto_kem_*
+ * SIG: MLDSA_NATIVE{44,65,87}_{keypair,signature,verify} (see mldsa_config/mldsa_config.h)
  */
 
 #include "../include/oqs/oqs.h"
@@ -12,10 +12,10 @@
 
 #define PQC_CAT4_(a, b, c, d) a##b##c##d
 #define PQC_CAT4(a, b, c, d) PQC_CAT4_(a, b, c, d)
-#define KYBER_FN(f) PQC_CAT4(pqcrystals_kyber, OQS_KYBER_LEVEL, _ref_, f)
-#define DILITHIUM_FN(f) PQC_CAT4(pqcrystals_dilithium, CHIP_PQC_DILITHIUM_MODE, _ref_, f)
+#define KYBER_FN(f) PQC_CAT4(PQCLEAN_MLKEM, OQS_KYBER_LEVEL, _CLEAN_crypto_kem_, f)
+#define DILITHIUM_FN(f) PQC_CAT4(MLDSA_NATIVE, OQS_MLDSA_LEVEL, _, f)
 
-/* ===== Kyber reference implementation ===== */
+/* ===== ML-KEM (PQClean) ===== */
 int KYBER_FN(keypair)(uint8_t *pk, uint8_t *sk);
 int KYBER_FN(enc)(uint8_t *ct, uint8_t *ss, const uint8_t *pk);
 int KYBER_FN(dec)(uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
@@ -63,9 +63,7 @@ int OQS_KEM_decaps(const OQS_KEM *kem, uint8_t *shared_secret, const uint8_t *ci
     return KYBER_FN(dec)(shared_secret, ciphertext, secret_key);
 }
 
-/* ===== Dilithium reference implementation ===== */
-/* Compiled with -DDILITHIUM_MODE=<mode>; functions are namespaced as
- * pqcrystals_dilithium<mode>_ref_* via the DILITHIUM_NAMESPACE macro in config.h. */
+/* ===== ML-DSA (mldsa-native) ===== */
 int DILITHIUM_FN(keypair)(uint8_t *pk, uint8_t *sk);
 int DILITHIUM_FN(signature)(uint8_t *sig, size_t *siglen,
                             const uint8_t *m, size_t mlen,
@@ -113,7 +111,7 @@ int OQS_SIG_sign(const OQS_SIG *sig, uint8_t *signature, size_t *signature_len,
 {
     if (!sig || sig->length_signature != DILITHIUM_SIGNATURE_BYTES)
         return -1;
-    /* ctx=NULL, ctxlen=0: empty context, safe per reference implementation */
+    /* ctx=NULL, ctxlen=0: empty context (FIPS 204) */
     return DILITHIUM_FN(signature)(signature, signature_len,
                                                message, message_len,
                                                NULL, 0, secret_key);

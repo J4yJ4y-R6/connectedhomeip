@@ -39,26 +39,23 @@ namespace chip {
 namespace Crypto {
 
 // ---------------------------------------------------------------------------
-// Deep-stack offload
+// ML-DSA stack placement
 //
-// The Dilithium-3 reference implementation keeps its polynomial matrices in
-// automatic storage: sign() alone needs ~78 KB of stack (mat[K] is a 6-element
-// polyvecl = 30 KB by itself), and keypair()/verify() need ~60 KB. That is an
-// order of magnitude more than the CHIP task's stack, so on FreeRTOS targets we
-// run those three operations on a short-lived task with a stack sized for them
-// and block the caller until it finishes. On hosted platforms the thread stack
-// is already large enough and the call runs inline.
+// ML-DSA comes from mldsa-native, built with MLD_CONFIG_REDUCE_RAM on ESP32:
+// ML-DSA-44 sign needs ~19 KB of stack (host-measured; PQClean clean: ~56 KB).
+// By default (CHIP_PQC_DILITHIUM_STACK_SIZE == 0) it runs inline on the
+// caller, i.e. the CHIP task, whose stack is sized for it at boot
+// (CONFIG_CHIP_TASK_STACK_SIZE; the CASE benchmark reports its high-water
+// mark) - no large allocation during CASE, when the
+// heap has only ~15-23 KB free. A non-zero value instead runs each call on a
+// short-lived task with that stack size (needs that much contiguous heap).
 // ---------------------------------------------------------------------------
 
 #ifndef CHIP_PQC_DILITHIUM_STACK_SIZE
-#if CHIP_PQC_DILITHIUM_MODE == 5
-#define CHIP_PQC_DILITHIUM_STACK_SIZE (144 * 1024) // 8x7 matrix; mode 3 measured ~78 KB. Not yet measured for mode 5.
-#else
-#define CHIP_PQC_DILITHIUM_STACK_SIZE (96 * 1024)
-#endif
+#define CHIP_PQC_DILITHIUM_STACK_SIZE 0
 #endif
 
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) && CHIP_PQC_DILITHIUM_STACK_SIZE > 0
 
 namespace {
 
@@ -116,7 +113,7 @@ static CHIP_ERROR RunOnDeepStack(CHIP_ERROR (*fn)(void * ctx), void * ctx)
     return job.result;
 }
 
-#else // !ESP_PLATFORM
+#else // inline (host, or ESP32 default)
 
 static CHIP_ERROR RunOnDeepStack(CHIP_ERROR (*fn)(void * ctx), void * ctx)
 {

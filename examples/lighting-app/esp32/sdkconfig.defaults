@@ -66,10 +66,12 @@ CONFIG_ENABLE_OTA_REQUESTOR=y
 CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384
 
-# Kyber-768 indcpa needs ~12.4KB of stack and runs on the CHIP task; Dilithium-3
-# (~78KB) is offloaded to its own deep-stack task in CHIPCryptoPALPQC.cpp.
+# ML-KEM (mlkem-opt) and ML-DSA (mldsa-native REDUCE_RAM, ML-DSA-44 sign ~20KB)
+# both run inline on the CHIP task (see CHIPCryptoPALPQC.cpp). Sized at boot so
+# CASE needs no large allocation; trim using the CASE benchmark's CHIP stack
+# high-water mark.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
-CONFIG_CHIP_TASK_STACK_SIZE=24576
+CONFIG_CHIP_TASK_STACK_SIZE=32768
 
 # PQC: a hybrid CASE Sigma2 is ~7.7KB, far beyond the ~1.5KB lwIP pbuf pool buffer.
 # Switch CHIP PacketBuffers to heap-backed PBUF_RAM (maps to

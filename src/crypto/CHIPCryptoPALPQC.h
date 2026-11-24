@@ -16,24 +16,24 @@ namespace Crypto {
 // chip_pqc_dilithium_mode (2/3/5). Must match third_party/oqs/include/oqs/oqs.h
 // (checked by static_assert in CHIPCryptoPALPQC.cpp).
 #ifndef CHIP_PQC_KYBER_K
-#define CHIP_PQC_KYBER_K 3
+#define CHIP_PQC_KYBER_K 2
 #endif
 #ifndef CHIP_PQC_DILITHIUM_MODE
-#define CHIP_PQC_DILITHIUM_MODE 3
+#define CHIP_PQC_DILITHIUM_MODE 2
 #endif
 
 #if CHIP_PQC_KYBER_K == 2
-#define CHIP_PQC_KYBER_NAME "Kyber-512"
+#define CHIP_PQC_KYBER_NAME "ML-KEM-512"
 inline constexpr size_t kKyber_PublicKey_Length  = 800;
 inline constexpr size_t kKyber_PrivateKey_Length = 1632;
 inline constexpr size_t kKyber_Ciphertext_Length = 768;
 #elif CHIP_PQC_KYBER_K == 3
-#define CHIP_PQC_KYBER_NAME "Kyber-768"
+#define CHIP_PQC_KYBER_NAME "ML-KEM-768"
 inline constexpr size_t kKyber_PublicKey_Length  = 1184;
 inline constexpr size_t kKyber_PrivateKey_Length = 2400;
 inline constexpr size_t kKyber_Ciphertext_Length = 1088;
 #elif CHIP_PQC_KYBER_K == 4
-#define CHIP_PQC_KYBER_NAME "Kyber-1024"
+#define CHIP_PQC_KYBER_NAME "ML-KEM-1024"
 inline constexpr size_t kKyber_PublicKey_Length  = 1568;
 inline constexpr size_t kKyber_PrivateKey_Length = 3168;
 inline constexpr size_t kKyber_Ciphertext_Length = 1568;
@@ -43,17 +43,17 @@ inline constexpr size_t kKyber_Ciphertext_Length = 1568;
 inline constexpr size_t kKyber_SharedSecret_Length = 32;
 
 #if CHIP_PQC_DILITHIUM_MODE == 2
-#define CHIP_PQC_DILITHIUM_NAME "Dilithium-2"
+#define CHIP_PQC_DILITHIUM_NAME "ML-DSA-44"
 inline constexpr size_t kDilithium_PublicKey_Length  = 1312;
 inline constexpr size_t kDilithium_PrivateKey_Length = 2560;
 inline constexpr size_t kDilithium_Signature_Length  = 2420;
 #elif CHIP_PQC_DILITHIUM_MODE == 3
-#define CHIP_PQC_DILITHIUM_NAME "Dilithium-3"
+#define CHIP_PQC_DILITHIUM_NAME "ML-DSA-65"
 inline constexpr size_t kDilithium_PublicKey_Length  = 1952;
 inline constexpr size_t kDilithium_PrivateKey_Length = 4032;
 inline constexpr size_t kDilithium_Signature_Length  = 3309;
 #elif CHIP_PQC_DILITHIUM_MODE == 5
-#define CHIP_PQC_DILITHIUM_NAME "Dilithium-5"
+#define CHIP_PQC_DILITHIUM_NAME "ML-DSA-87"
 inline constexpr size_t kDilithium_PublicKey_Length  = 2592;
 inline constexpr size_t kDilithium_PrivateKey_Length = 4896;
 inline constexpr size_t kDilithium_Signature_Length  = 4627;

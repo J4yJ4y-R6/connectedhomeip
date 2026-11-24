@@ -58,10 +58,11 @@ declare_args() {
   # unaffected by this switch. Both peers must agree on the setting.
   chip_crypto_pqc_dilithium = false
 
-  # PQC security level. Kyber: 2 = Kyber-512, 3 = Kyber-768, 4 = Kyber-1024.
-  # Dilithium: 2, 3 or 5. Both peers must be built with the same values.
-  chip_pqc_kyber_k = 3
-  chip_pqc_dilithium_mode = 3
+  # PQC security level. Kyber K: 2 = ML-KEM-512, 3 = ML-KEM-768, 4 = ML-KEM-1024.
+  # Dilithium mode: 2/3/5 = ML-DSA-44/65/87. Default: smallest set.
+  # Both peers must be built with the same values.
+  chip_pqc_kyber_k = 2
+  chip_pqc_dilithium_mode = 2
 
   # Example operational credentials issuer (chip-tool, tests) signs the NOC
   # directly with the RCAC, so CASE Sigma2/Sigma3 carry no ICAC.

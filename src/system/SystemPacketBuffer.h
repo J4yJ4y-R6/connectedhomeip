@@ -42,6 +42,9 @@
 #include <lwip/mem.h>
 #include <lwip/memp.h>
 #include <lwip/pbuf.h>
+#if CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM && defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+#endif
 #endif // CHIP_SYSTEM_CONFIG_USE_LWIP
 
 namespace chip {
@@ -185,6 +188,15 @@ public:
         else
             return LWIP_MEM_ALIGN_SIZE(memp_sizes[this->pool]) - kStructureSize;
 #elif CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM
+#if defined(ESP_PLATFORM)
+        // Right-sized PBUF_RAM (see PacketBufferHandle::New): struct and payload share one
+        // malloc block, whose size the ESP-IDF heap knows. Other pbufs (adopted from the netif)
+        // keep the old constant.
+        if (pbuf_get_allocsrc(this) == PBUF_TYPE_ALLOC_SRC_MASK_STD_HEAP)
+        {
+            return heap_caps_get_allocated_size(const_cast<PacketBuffer *>(this)) - kStructureSize;
+        }
+#endif
         return PacketBuffer::kMaxAllocSize;
 #else
 #error "Unimplemented PacketBuffer storage case"

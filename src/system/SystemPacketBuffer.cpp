@@ -610,8 +610,19 @@ PacketBufferHandle PacketBufferHandle::New(size_t aAvailableSize, uint16_t aRese
     //
     // This cast is safe because kLargeBufMaxSizeWithoutReserve has been statically
     // asserted to fit in uint16_t.
+#if defined(ESP_PLATFORM)
+    // PQC fork: under CHIP_CRYPTO_PQC kMaxAllocSize is ~7.7 KB, so allocating it for every
+    // buffer exhausted the ESP32 heap during PASE. Allocate what was asked for; AllocSize()
+    // reads the real block size back from the ESP-IDF heap (lwIP PBUF_RAM uses malloc there).
+#if LWIP_STATS && MEM_STATS
+#error "Right-sized PBUF_RAM needs the pbuf at the start of its malloc block: disable CONFIG_LWIP_STATS"
+#endif
+    lPacket = static_cast<PacketBuffer *>(
+        pbuf_alloc(PBUF_RAW, static_cast<uint16_t>(lAllocSize), CHIP_SYSTEM_PACKETBUFFER_LWIP_PBUF_TYPE));
+#else
     lPacket = static_cast<PacketBuffer *>(
         pbuf_alloc(PBUF_RAW, static_cast<uint16_t>(PacketBuffer::kMaxAllocSize), CHIP_SYSTEM_PACKETBUFFER_LWIP_PBUF_TYPE));
+#endif
 #else
     // This cast is safe because lAllocSize is no larger than
     // kMaxSizeWithoutReserve, which fits in uint16_t.
