@@ -55,6 +55,7 @@
 // (see examples/lighting-app/esp32/main/CaseBenchmarkHooks.cpp).
 extern "C" void MatterCaseBenchmarkOnResponderSigma1Start(void);
 extern "C" void MatterCaseBenchmarkOnResponderSessionEstablished(void);
+extern "C" void MatterBenchmarkOnSessionClear(void);
 #endif // CHIP_CASE_BENCHMARK
 
 namespace {
@@ -397,6 +398,9 @@ void CASESession::OnSessionReleased()
 void CASESession::Clear()
 {
     MATTER_TRACE_SCOPE("Clear", "CASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkOnSessionClear();
+#endif // CHIP_CASE_BENCHMARK
     // Cancel any outstanding work.
     if (mSendSigma3Helper)
     {
@@ -2406,11 +2410,13 @@ CHIP_ERROR CASESession::HandleSigma3c(HandleSigma3Data & data, CHIP_ERROR status
     SendStatusReport(mExchangeCtxt, kProtocolCodeSuccess);
 
     mState = State::kFinished;
-    Finish();
 
 #if CHIP_CASE_BENCHMARK
+    // Before Finish(): the delegate may release the session, and Clear() would then abort the benchmark.
     MatterCaseBenchmarkOnResponderSessionEstablished();
 #endif // CHIP_CASE_BENCHMARK
+
+    Finish();
 
 exit:
     mHandleSigma3Helper.reset();

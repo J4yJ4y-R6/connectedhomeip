@@ -53,6 +53,7 @@
 // (see examples/lighting-app/esp32/main/CaseBenchmarkHooks.cpp).
 extern "C" void MatterPaseBenchmarkOnResponderStart(void);
 extern "C" void MatterPaseBenchmarkOnResponderSessionEstablished(void);
+extern "C" void MatterBenchmarkOnSessionClear(void);
 #endif // CHIP_CASE_BENCHMARK
 
 namespace {
@@ -153,6 +154,9 @@ void PASESession::Finish()
 void PASESession::Clear()
 {
     MATTER_TRACE_SCOPE("Clear", "PASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkOnSessionClear();
+#endif // CHIP_CASE_BENCHMARK
     // This function zeroes out and resets the memory used by the object.
     // It's done so that no security related information will be leaked.
     memset(&mPASEVerifier, 0, sizeof(mPASEVerifier));
@@ -948,11 +952,12 @@ CHIP_ERROR PASESession::HandleMsg3(System::PacketBufferHandle && msg)
     // Send confirmation to peer that we succeeded so they can start using the session.
     SendStatusReport(mExchangeCtxt, kProtocolCodeSuccess);
 
-    Finish();
-
 #if CHIP_CASE_BENCHMARK
+    // Before Finish(): the delegate may release the session, and Clear() would then abort the benchmark.
     MatterPaseBenchmarkOnResponderSessionEstablished();
 #endif // CHIP_CASE_BENCHMARK
+
+    Finish();
 exit:
 
     if (err != CHIP_NO_ERROR)

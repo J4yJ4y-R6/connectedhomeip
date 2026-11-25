@@ -367,6 +367,8 @@ void UDPEndPointImplLwIP::LwIPReceiveUDPMessage(void * arg, struct udp_pcb * pcb
             ChipLogError(Inet, "No memory to flatten incoming packet buffer chain of size %u", buf->TotalLength());
             return;
         }
+        // Read() is a raw copy; without this the flattened buffer has length 0 (hit by IP-reassembled PQC Sigma3).
+        copy->SetDataLength(messageSize);
         buf = std::move(copy);
     }
 

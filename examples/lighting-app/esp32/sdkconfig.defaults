@@ -29,7 +29,7 @@ CONFIG_BT_NIMBLE_ENABLE_CONN_REATTEMPT=n
 CONFIG_LWIP_IPV6_AUTOCONFIG=y
 
 #enable debug shell
-CONFIG_ENABLE_CHIP_SHELL=y
+CONFIG_ENABLE_CHIP_SHELL=n
 
 # Use a custom partition table
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -71,7 +71,7 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384
 # CASE needs no large allocation; trim using the CASE benchmark's CHIP stack
 # high-water mark.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
-CONFIG_CHIP_TASK_STACK_SIZE=32768
+CONFIG_CHIP_TASK_STACK_SIZE=28672
 
 # PQC: a hybrid CASE Sigma2 is ~7.7KB, far beyond the ~1.5KB lwIP pbuf pool buffer.
 # Switch CHIP PacketBuffers to heap-backed PBUF_RAM (maps to
@@ -97,3 +97,9 @@ CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
 CONFIG_LOG_DEFAULT_LEVEL_ERROR=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# esp-matter optimizations (docs.espressif.com/projects/esp-matter/en/release-v1.4/esp32/optimizations.html)
+# NEWLIB_NANO_FORMAT skipped: CaseBenchmarkHooks prints MEASURE_TIME with %lld.
+# BLE options (1 conn, central/observer off) skipped: broke BLE commissioning (ATT error 0x0e on first BTP write).
+CONFIG_EVENT_LOGGING_CRIT_BUFFER_SIZE=1024
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y

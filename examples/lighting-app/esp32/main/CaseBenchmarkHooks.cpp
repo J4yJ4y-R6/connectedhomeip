@@ -28,8 +28,32 @@
 // runtime via uxArraySize (logged in MEASURE_CPU's task_count field).
 #define CASE_BENCHMARK_MAX_TASKS 24
 
+#ifndef CHIP_PQC_KYBER_K
+#define CHIP_PQC_KYBER_K 3
+#endif
+#ifndef CHIP_PQC_DILITHIUM_MODE
+#define CHIP_PQC_DILITHIUM_MODE 3
+#endif
+// ML-KEM-512/768/1024 for K=2/3/4; ML-DSA-44/65/87 for mode 2/3/5.
+#define BENCH_MLKEM_2 512
+#define BENCH_MLKEM_3 768
+#define BENCH_MLKEM_4 1024
+#define BENCH_MLDSA_2 44
+#define BENCH_MLDSA_3 65
+#define BENCH_MLDSA_5 87
+#define BENCH_CAT_(a, b) a##b
+#define BENCH_CAT(a, b) BENCH_CAT_(a, b)
+#define BENCH_STR_(x) #x
+#define BENCH_STR(x) BENCH_STR_(x)
+#define BENCH_MLKEM_LEVEL BENCH_CAT(BENCH_MLKEM_, CHIP_PQC_KYBER_K)
+#define BENCH_MLDSA_LEVEL BENCH_CAT(BENCH_MLDSA_, CHIP_PQC_DILITHIUM_MODE)
+#define BENCH_MLKEM_NAME "PQC-MLKEM" BENCH_STR(BENCH_MLKEM_LEVEL)
+#define BENCH_MLDSA_NAME "-MLDSA" BENCH_STR(BENCH_MLDSA_LEVEL)
+
 namespace {
 
+bool sActive; // BenchStart seen, BenchEnd not yet
+const char * sAlgorithm = "";
 int64_t sStartUs;
 size_t sHeapFreeBefore;
 // Heap-allocated per run: a static array costs ~860 B of .dram0.bss, and the
@@ -42,14 +66,17 @@ bool IsIdleTask(const char * name)
     return strncmp(name, "IDLE", 4) == 0;
 }
 
-void BenchStart()
+void BenchStart(const char * algorithm)
 {
     measure_done_busy();
+    sActive    = true;
+    sAlgorithm = algorithm;
 
     // A previous handshake that aborted before its end hook leaves this set.
     free(sTasksBefore);
     // Allocate before the heap snapshot so it cancels out of before/after.
     sTasksBefore = static_cast<TaskStatus_t *>(malloc(sizeof(TaskStatus_t) * CASE_BENCHMARK_MAX_TASKS));
+    sTaskCountBefore = 0;
 
     sStartUs        = esp_timer_get_time();
     sHeapFreeBefore = esp_get_free_heap_size();
@@ -62,21 +89,25 @@ void BenchStart()
     }
 }
 
-void BenchEnd(const char * algorithm, const char * parameter, int kyberK)
+void BenchEnd(const char * algorithm, const char * parameter, int kyberK, int dilithiumMode)
 {
+    if (!sActive)
+    {
+        return; // already reported or aborted
+    }
     int64_t doneUs = esp_timer_get_time();
     measure_done_complete();
+    sActive = false;
 
     size_t heapFreeAfter   = esp_get_free_heap_size();
     size_t heapLargestFree = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     size_t heapMinFree     = esp_get_minimum_free_heap_size();
     size_t mainStackFree   = (size_t) uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);
 
-    // Stack high-water marks: sizes the CHIP/main stack cuts (heap budget).
-    // BenchEnd runs on the CHIP task, so mainStackFree above is the CHIP task's value.
-    size_t chipStackFree  = mainStackFree;
-    TaskHandle_t mainTask = xTaskGetHandle("main");
-    size_t appMainStackFree = mainTask ? (size_t) uxTaskGetStackHighWaterMark(mainTask) * sizeof(StackType_t) : 0;
+    // BenchEnd runs on the CHIP task, so this is the CHIP task's stack high-water mark
+    // (the app "main" task has already exited by then, so it is not reported).
+    // main_stack_free in MEASURE_RAM is kept as an alias for measure.py's CSV columns.
+    size_t chipStackFree = mainStackFree;
 
     TaskStatus_t tasksAfter[CASE_BENCHMARK_MAX_TASKS];
     uint32_t totalRunTimeAfter;
@@ -86,24 +117,28 @@ void BenchEnd(const char * algorithm, const char * parameter, int kyberK)
     uint32_t idleRuntimeDelta  = 0;
     for (UBaseType_t i = 0; i < taskCountAfter; i++)
     {
+        // Tasks created during the window (e.g. the deep-stack signing task) have no
+        // "before" entry; their whole runtime belongs to the window.
+        uint32_t before = 0;
         for (UBaseType_t j = 0; j < sTaskCountBefore; j++)
         {
-            if (tasksAfter[i].xHandle != sTasksBefore[j].xHandle)
+            if (tasksAfter[i].xHandle == sTasksBefore[j].xHandle)
             {
-                continue;
+                before = sTasksBefore[j].ulRunTimeCounter;
+                break;
             }
-            uint32_t delta = tasksAfter[i].ulRunTimeCounter - sTasksBefore[j].ulRunTimeCounter;
-            totalRuntimeDelta += delta;
-            if (IsIdleTask(tasksAfter[i].pcTaskName))
-            {
-                idleRuntimeDelta += delta;
-            }
-            break;
+        }
+        uint32_t delta = tasksAfter[i].ulRunTimeCounter - before;
+        totalRuntimeDelta += delta;
+        if (IsIdleTask(tasksAfter[i].pcTaskName))
+        {
+            idleRuntimeDelta += delta;
         }
     }
 
     free(sTasksBefore);
-    sTasksBefore = nullptr;
+    sTasksBefore     = nullptr;
+    sTaskCountBefore = 0;
 
     unsigned busyPct = 0;
     if (totalRuntimeDelta > 0)
@@ -111,26 +146,28 @@ void BenchEnd(const char * algorithm, const char * parameter, int kyberK)
         busyPct = 100 - (idleRuntimeDelta * 100 / totalRuntimeDelta);
     }
 
-    measure_printf("MEASURE_META algorithm=%s parameter=%s k=%d\n", algorithm, parameter, kyberK);
+    measure_printf("MEASURE_META algorithm=%s parameter=%s k=%d dilithium_mode=%d\n", algorithm, parameter, kyberK,
+                   dilithiumMode);
     measure_printf("MEASURE_TIME start_us=%lld end_us=%lld duration_us=%lld\n",
            (long long) sStartUs,
            (long long) doneUs,
            (long long) (doneUs - sStartUs));
-    measure_printf("MEASURE_RAM heap_free_before=%lu heap_free_after=%lu heap_used_after=%lu heap_largest_free=%lu heap_min_free=%lu main_stack_free=%lu\n",
+    measure_printf("MEASURE_RAM heap_free_before=%lu heap_free_after=%lu heap_delta=%ld heap_used_after=%lu heap_largest_free=%lu heap_min_free=%lu main_stack_free=%lu\n",
            (unsigned long) sHeapFreeBefore,
            (unsigned long) heapFreeAfter,
+           (long) ((long) sHeapFreeBefore - (long) heapFreeAfter),
            (unsigned long) (heap_caps_get_total_size(MALLOC_CAP_8BIT) - heapFreeAfter),
            (unsigned long) heapLargestFree,
            (unsigned long) heapMinFree,
            (unsigned long) mainStackFree);
-    measure_printf("MEASURE_STACK chip_stack_free=%lu app_main_stack_free=%lu\n", (unsigned long) chipStackFree,
-                   (unsigned long) appMainStackFree);
-    measure_printf("MEASURE_CPU window_us=%lld total_runtime_delta=%lu idle_runtime_delta=%lu busy_pct=%u task_count=%lu\n",
+    measure_printf("MEASURE_STACK chip_stack_free=%lu\n", (unsigned long) chipStackFree);
+    measure_printf("MEASURE_CPU window_us=%lld total_runtime_delta=%lu idle_runtime_delta=%lu busy_pct=%u task_count=%lu cores=%d\n",
            (long long) (doneUs - sStartUs),
            (unsigned long) totalRuntimeDelta,
            (unsigned long) idleRuntimeDelta,
            busyPct,
-           (unsigned long) taskCountAfter);
+           (unsigned long) taskCountAfter,
+           (int) portNUM_PROCESSORS);
 }
 
 // The Matter shell only reads the console UART0; the Pi is wired to the
@@ -181,17 +218,17 @@ extern "C" void MeasureStartUartRx(void)
 
 extern "C" void MatterCaseBenchmarkOnResponderSigma1Start(void)
 {
-    BenchStart();
+    BenchStart("MATTER_CASE");
 }
 
 extern "C" void MatterCaseBenchmarkOnResponderSessionEstablished(void)
 {
 #if CHIP_CRYPTO_PQC_DILITHIUM
-    BenchEnd("MATTER_CASE", "PQC-Kyber768-Dilithium3", 768);
+    BenchEnd("MATTER_CASE", BENCH_MLKEM_NAME BENCH_MLDSA_NAME, BENCH_MLKEM_LEVEL, BENCH_MLDSA_LEVEL);
 #elif CHIP_CRYPTO_PQC
-    BenchEnd("MATTER_CASE", "PQC-Kyber768", 768);
+    BenchEnd("MATTER_CASE", BENCH_MLKEM_NAME, BENCH_MLKEM_LEVEL, 0);
 #else
-    BenchEnd("MATTER_CASE", "Classical-P256", 0);
+    BenchEnd("MATTER_CASE", "Classical-P256", 0, 0);
 #endif
     // Start the factory-reset listener only now, so it holds no heap during the handshakes.
     MeasureStartUartRx();
@@ -199,17 +236,33 @@ extern "C" void MatterCaseBenchmarkOnResponderSessionEstablished(void)
 
 extern "C" void MatterPaseBenchmarkOnResponderStart(void)
 {
-    BenchStart();
+    BenchStart("MATTER_PASE");
 }
 
 extern "C" void MatterPaseBenchmarkOnResponderSessionEstablished(void)
 {
     // PASE has no signatures, so there is no Dilithium variant.
 #if CHIP_CRYPTO_PQC
-    BenchEnd("MATTER_PASE", "PQC-Kyber768", 768);
+    BenchEnd("MATTER_PASE", BENCH_MLKEM_NAME, BENCH_MLKEM_LEVEL, 0);
 #else
-    BenchEnd("MATTER_PASE", "Classical-P256", 0);
+    BenchEnd("MATTER_PASE", "Classical-P256", 0, 0);
 #endif
+}
+
+// Called from CASESession/PASESession::Clear(): if a handshake started but never reached
+// its end hook, report it (otherwise failed attempts leave no trace and DONE stays busy).
+extern "C" void MatterBenchmarkOnSessionClear(void)
+{
+    if (!sActive)
+    {
+        return;
+    }
+    sActive = false;
+    free(sTasksBefore);
+    sTasksBefore     = nullptr;
+    sTaskCountBefore = 0;
+    measure_done_complete();
+    measure_printf("MEASURE_ABORT algorithm=%s duration_us=%lld\n", sAlgorithm, (long long) (esp_timer_get_time() - sStartUs));
 }
 
 #endif // CHIP_CASE_BENCHMARK
