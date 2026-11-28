@@ -23,11 +23,11 @@
 #include <oqs/oqs.h>
 static_assert(chip::Crypto::kKyber_PublicKey_Length == OQS_KYBER_PK_BYTES && chip::Crypto::kKyber_PrivateKey_Length == OQS_KYBER_SK_BYTES &&
                   chip::Crypto::kKyber_Ciphertext_Length == OQS_KYBER_CT_BYTES,
-              "Kyber sizes in CHIPCryptoPALPQC.h disagree with oqs.h");
+              "ML-KEM sizes in CHIPCryptoPALPQC.h disagree with oqs.h");
 static_assert(chip::Crypto::kDilithium_PublicKey_Length == OQS_DILITHIUM_PK_BYTES &&
                   chip::Crypto::kDilithium_PrivateKey_Length == OQS_DILITHIUM_SK_BYTES &&
                   chip::Crypto::kDilithium_Signature_Length == OQS_DILITHIUM_SIG_BYTES,
-              "Dilithium sizes in CHIPCryptoPALPQC.h disagree with oqs.h");
+              "ML-DSA sizes in CHIPCryptoPALPQC.h disagree with oqs.h");
 #else
 #define HAVE_OQS 0
 #endif
@@ -127,7 +127,7 @@ CHIP_ERROR KyberKeypair::Initialize()
 #if HAVE_OQS
     ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Initialize() - generating keypair");
     
-    // Generate Kyber KEM keypair using liboqs
+    // Generate ML-KEM keypair via the OQS-API shim (third_party/oqs)
     OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber);
     if (kem == nullptr)
     {
@@ -180,7 +180,7 @@ CHIP_ERROR KyberKeypair::Encapsulate(const KyberPublicKey & pub, uint8_t * ciphe
 #if HAVE_OQS
     ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_KYBER_NAME " Encapsulate() - ct_len=%zu", ciphertext_len);
     
-    // Use Kyber-768 KEM
+    // ML-KEM at the build-time level (CHIP_PQC_KYBER_NAME)
     OQS_KEM * kem = OQS_KEM_new(OQS_KEM_alg_kyber);
     if (kem == nullptr)
     {
@@ -325,6 +325,7 @@ struct DilithiumInitArgs
     size_t pub_cap;
     uint8_t * priv;
     size_t priv_cap;
+    const uint8_t * seed; // nullptr = random keygen
 };
 } // namespace
 
@@ -354,7 +355,8 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
         return CHIP_ERROR_NO_MEMORY;
     }
 
-    if (OQS_SIG_keypair(sig, pub, priv) != OQS_SUCCESS)
+    int keygenRc = a.seed ? OQS_SIG_keypair_from_seed(sig, pub, priv, a.seed) : OQS_SIG_keypair(sig, pub, priv);
+    if (keygenRc != OQS_SUCCESS)
     {
         free(pub);
         free(priv);
@@ -376,14 +378,21 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
 #else
     (void)mPublic;
     (void)mPrivate;
-    ChipLogError(Crypto, "PQC: Dilithium-3 Initialize() - HAVE_OQS not defined");
+    ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - HAVE_OQS not defined");
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 #endif
 }
 
 CHIP_ERROR DilithiumKeypair::Initialize()
 {
-    DilithiumInitArgs args = { mPublic, sizeof(mPublic), mPrivate, sizeof(mPrivate) };
+    DilithiumInitArgs args = { mPublic, sizeof(mPublic), mPrivate, sizeof(mPrivate), nullptr };
+    return RunOnDeepStack(DilithiumInitializeOnStack, &args);
+}
+
+CHIP_ERROR DilithiumKeypair::InitializeFromSeed(const uint8_t * seed, size_t seed_len)
+{
+    VerifyOrReturnError(seed != nullptr && seed_len == kDilithium_Seed_Length, CHIP_ERROR_INVALID_ARGUMENT);
+    DilithiumInitArgs args = { mPublic, sizeof(mPublic), mPrivate, sizeof(mPrivate), seed };
     return RunOnDeepStack(DilithiumInitializeOnStack, &args);
 }
 
@@ -475,23 +484,22 @@ CHIP_ERROR DilithiumKeypair::Sign(const uint8_t * msg, size_t msg_len, Dilithium
 namespace {
 struct DilithiumVerifyArgs
 {
-    const DilithiumPublicKey * pub;
+    const uint8_t * pub;
     const uint8_t * msg;
     size_t msg_len;
-    const DilithiumSignature * sig;
+    const uint8_t * sig;
+    size_t sig_len;
 };
 } // namespace
 
 static CHIP_ERROR DilithiumVerifyOnStack(void * ctx)
 {
-    DilithiumVerifyArgs & a       = *static_cast<DilithiumVerifyArgs *>(ctx);
-    const DilithiumPublicKey & pub = *a.pub;
-    const uint8_t * msg            = a.msg;
-    const size_t msg_len           = a.msg_len;
-    const DilithiumSignature & sig = *a.sig;
+    DilithiumVerifyArgs & a = *static_cast<DilithiumVerifyArgs *>(ctx);
+    const uint8_t * msg     = a.msg;
+    const size_t msg_len    = a.msg_len;
 #if HAVE_OQS
-    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Verify() - verifying %zu-byte message with %zu-byte signature", msg_len, sig.Length());
-    
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Verify() - verifying %zu-byte message with %zu-byte signature", msg_len, a.sig_len);
+
     OQS_SIG * verifier = OQS_SIG_new(OQS_SIG_alg_dilithium);
     if (verifier == nullptr)
     {
@@ -499,7 +507,7 @@ static CHIP_ERROR DilithiumVerifyOnStack(void * ctx)
         return CHIP_ERROR_INTERNAL;
     }
 
-    int rc = OQS_SIG_verify(verifier, msg, msg_len, sig.ConstBytes(), sig.Length(), pub.ConstBytes());
+    int rc = OQS_SIG_verify(verifier, msg, msg_len, a.sig, a.sig_len, a.pub);
     OQS_SIG_free(verifier);
     
     if (rc == OQS_SUCCESS)
@@ -513,10 +521,8 @@ static CHIP_ERROR DilithiumVerifyOnStack(void * ctx)
         return CHIP_ERROR_INVALID_SIGNATURE;
     }
 #else
-    (void)pub;
     (void)msg;
     (void)msg_len;
-    (void)sig;
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 #endif
 }
@@ -524,7 +530,15 @@ static CHIP_ERROR DilithiumVerifyOnStack(void * ctx)
 CHIP_ERROR DilithiumKeypair::Verify(const DilithiumPublicKey & pub, const uint8_t * msg, size_t msg_len,
                                     const DilithiumSignature & sig) const
 {
-    DilithiumVerifyArgs args = { &pub, msg, msg_len, &sig };
+    return VerifyRaw(pub.ConstBytes(), pub.Length(), msg, msg_len, sig.ConstBytes(), sig.Length());
+}
+
+CHIP_ERROR DilithiumKeypair::VerifyRaw(const uint8_t * pub, size_t pub_len, const uint8_t * msg, size_t msg_len,
+                                       const uint8_t * sig, size_t sig_len)
+{
+    VerifyOrReturnError(pub != nullptr && pub_len == kDilithium_PublicKey_Length, CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(sig != nullptr && sig_len == kDilithium_Signature_Length, CHIP_ERROR_INVALID_SIGNATURE);
+    DilithiumVerifyArgs args = { pub, msg, msg_len, sig, sig_len };
     return RunOnDeepStack(DilithiumVerifyOnStack, &args);
 }
 

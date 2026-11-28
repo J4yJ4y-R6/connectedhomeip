@@ -274,7 +274,13 @@ TEST_F(TestPersistentStorageOpKeyStore, TestBasicLifeCycle)
     err                         = opKeystore.CommitOpKeypairForFabric(kFabricIndex);
     EXPECT_EQ(err, CHIP_NO_ERROR);
     EXPECT_FALSE(opKeystore.HasPendingOpKeypair());
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Hybrid PQC: Commit also persists the fabric's ML-DSA seed (removed again below).
+    EXPECT_EQ(storageDelegate.GetNumKeys(), 2u);
+    EXPECT_TRUE(storageDelegate.HasKey(DefaultStorageKeyAllocator::FabricOpAltKeySeed(kFabricIndex).KeyName()));
+#else
     EXPECT_EQ(storageDelegate.GetNumKeys(), 1u);
+#endif
     EXPECT_TRUE(storageDelegate.HasKey(opKeyStorageKey));
 
     // Exporting a key

@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include <crypto/CHIPCryptoPAL.h>
+#include <crypto/CryptoBuildConfig.h>
 #include <lib/asn1/ASN1.h>
 #include <lib/core/CASEAuthTag.h>
 #include <lib/core/CHIPConfig.h>
@@ -42,6 +43,13 @@
 #include <lib/support/Span.h>
 #include <system/SystemClock.h>
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+#define CHIP_PQC_NOC_ALTSIG 1
+#include <crypto/CHIPCryptoPALPQC.h>
+#else
+#define CHIP_PQC_NOC_ALTSIG 0
+#endif
+
 namespace chip {
 namespace Credentials {
 
@@ -50,9 +58,28 @@ static constexpr uint32_t kChip32bitAttrUTF8Length             = 8;
 static constexpr uint32_t kChip64bitAttrUTF8Length             = 16;
 static constexpr uint16_t kX509NoWellDefinedExpirationDateYear = 9999;
 
+#if CHIP_PQC_NOC_ALTSIG
+// Hybrid PQC operational certs: each NOC/RCAC additionally carries the subject's ML-DSA
+// public key and the issuer's ML-DSA alt-signature as two non-critical extensions
+// (see kOID_PQC_AltPublicKey / kOID_PQC_AltSignature). 64 B covers the extension framing.
+static constexpr uint32_t kPQCAltExtensionsOverhead = 64;
+static constexpr uint32_t kMaxCHIPCertLength =
+    400 + Crypto::kDilithium_PublicKey_Length + Crypto::kDilithium_Signature_Length + kPQCAltExtensionsOverhead;
+static constexpr uint32_t kMaxDERCertLength =
+    600 + Crypto::kDilithium_PublicKey_Length + Crypto::kDilithium_Signature_Length + kPQCAltExtensionsOverhead;
+
+// Private OIDs 2.25.89767355509839320782502011274406491616.{1,2} (UUID arc, ITU-T X.667).
+// Deliberately NOT the X.509-2019 alt-key OIDs (2.5.29.72-74): the alt-signature here signs
+// SHA-256(preTBS) rather than preTBS itself, so it is not conformant to that standard.
+inline constexpr uint8_t kOID_PQC_AltPublicKey[] = { 0x69, 0x81, 0x87, 0x88, 0xc8, 0x95, 0xa7, 0xa8, 0xb2, 0xac, 0xa9,
+                                                     0xa0, 0xc7, 0xd8, 0xff, 0x86, 0xf5, 0xd5, 0xeb, 0x60, 0x01 };
+inline constexpr uint8_t kOID_PQC_AltSignature[] = { 0x69, 0x81, 0x87, 0x88, 0xc8, 0x95, 0xa7, 0xa8, 0xb2, 0xac, 0xa9,
+                                                     0xa0, 0xc7, 0xd8, 0xff, 0x86, 0xf5, 0xd5, 0xeb, 0x60, 0x02 };
+#else
 // As per specifications (6.4.5. Node Operational Credentials Certificates)
 static constexpr uint32_t kMaxCHIPCertLength = 400;
 static constexpr uint32_t kMaxDERCertLength  = 600;
+#endif
 
 // As per spec section 11.24 (Wi-Fi Authentication with Per-Device Credentials)
 inline constexpr uint32_t kMaxCHIPCompactNetworkIdentityLength = 137;
@@ -165,6 +192,9 @@ enum class CertFlags : uint16_t
     kIsCA                        = 0x0080, /**< Indicates that certificate is a CA certificate. */
     kIsTrustAnchor               = 0x0100, /**< Indicates that certificate is a trust anchor. */
     kTBSHashPresent              = 0x0200, /**< Indicates that TBS hash of the certificate was generated and stored. */
+    kAltPublicKeyPresent         = 0x0400, /**< PQC: subject ML-DSA public key extension present (mAltPublicKey). */
+    kAltSignaturePresent         = 0x0800, /**< PQC: issuer ML-DSA alt-signature extension present (mAltSignature). */
+    kAltTBSHashPresent           = 0x1000, /**< PQC: mAltTBSHash (TBS without alt-signature ext) was generated. */
 };
 
 /** CHIP Certificate Decode Flags
@@ -466,6 +496,10 @@ struct ChipCertificateData
     P256ECDSASignatureSpan mSignature;          /**< Certificate signature. */
 
     uint8_t mTBSHash[Crypto::kSHA256_Hash_Length]; /**< Certificate TBS hash. */
+
+    ByteSpan mAltPublicKey;                           /**< PQC: subject ML-DSA public key (points into cert buffer). */
+    ByteSpan mAltSignature;                           /**< PQC: issuer ML-DSA signature over mAltTBSHash. */
+    uint8_t mAltTBSHash[Crypto::kSHA256_Hash_Length]; /**< PQC: SHA-256 of TBS with the alt-signature extension omitted. */
 };
 
 /**
@@ -588,6 +622,13 @@ struct X509CertRequestParams
     ChipDN SubjectDN;
     ChipDN IssuerDN;
     Optional<FutureExtension> FutureExt;
+#if CHIP_PQC_NOC_ALTSIG
+    // Hybrid PQC: subject's ML-DSA public key (emitted as kOID_PQC_AltPublicKey ext) and the
+    // issuer's ML-DSA key that produces the kOID_PQC_AltSignature ext. Independent: a hybrid
+    // issuer alt-signs every cert; the subject key is absent for a classical-only node.
+    ByteSpan AltSubjectPublicKey                      = ByteSpan();
+    const Crypto::DilithiumKeypair * AltIssuerKeypair = nullptr;
+#endif
 };
 
 /**

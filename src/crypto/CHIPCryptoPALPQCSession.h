@@ -18,19 +18,19 @@ namespace chip {
 namespace Crypto {
 
 /**
- * @brief Hybrid key agreement: combines ECDH (for compatibility) + Kyber (for PQC)
+ * @brief Hybrid key agreement: combines ECDH (for compatibility) + ML-KEM (for PQC)
  * 
  * When chip_crypto_pqc=true, the CASE protocol uses this to:
- * 1. Generate ephemeral Kyber keypair alongside ECDH
+ * 1. Generate ephemeral ML-KEM keypair alongside ECDH
  * 2. Send both public keys in Sigma1 message
- * 3. Perform both ECDH and Kyber encapsulation in Sigma2
+ * 3. Perform both ECDH and ML-KEM encapsulation in Sigma2
  * 4. Combine both shared secrets for final session key
  * 
  * Result: Quantum-resistant even if ECDH is broken, backwards compatible with non-PQC
  */
 
 /**
- * @brief Hybrid shared secret combining ECDH (32 bytes) + Kyber (32 bytes)
+ * @brief Hybrid shared secret combining ECDH (32 bytes) + ML-KEM (32 bytes)
  */
 struct HybridSharedSecret
 {
@@ -42,13 +42,13 @@ struct HybridSharedSecret
 };
 
 /**
- * @brief Hybrid public key material: ECDH public key + Kyber public key
+ * @brief Hybrid public key material: ECDH public key + ML-KEM public key
  */
 struct HybridPublicKey
 {
     static constexpr size_t ECDH_PUBKEY_SIZE = 65;      // P-256 uncompressed
     static constexpr size_t KYBER_PUBKEY_SIZE = kKyber_PublicKey_Length;
-    static constexpr size_t TOTAL_SIZE = ECDH_PUBKEY_SIZE + KYBER_PUBKEY_SIZE; // 1249 bytes
+    static constexpr size_t TOTAL_SIZE = ECDH_PUBKEY_SIZE + KYBER_PUBKEY_SIZE; // 865 bytes at ML-KEM-512
     
     uint8_t bytes[TOTAL_SIZE];
 };
@@ -59,7 +59,7 @@ struct HybridPublicKey
 bool IsPQCEnabled();
 
 /**
- * @brief Combine ECDH secret and Kyber secret into hybrid secret
+ * @brief Combine ECDH secret and ML-KEM secret into hybrid secret
  */
 CHIP_ERROR CombineHybridSecrets(const uint8_t * ecdhSecret, size_t ecdhSecretLen,
                                  const uint8_t * kyberSecret, size_t kyberSecretLen,
@@ -71,7 +71,7 @@ CHIP_ERROR CombineHybridSecrets(const uint8_t * ecdhSecret, size_t ecdhSecretLen
 const uint8_t * GetECDHPublicKeyFromHybrid(const HybridPublicKey & hybridKey);
 
 /**
- * @brief Extract Kyber public key from hybrid public key
+ * @brief Extract ML-KEM public key from hybrid public key
  */
 const uint8_t * GetKyberPublicKeyFromHybrid(const HybridPublicKey & hybridKey);
 

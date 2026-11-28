@@ -345,10 +345,24 @@ std::optional<DataModel::ActionReturnStatus> HandleCSRRequest(CommandHandler * c
 
         ChipLogProgress(Zcl, "OpCreds: AllocatePendingOperationalKey succeeded");
 
+        ByteSpan vendorReserved1 = kNoVendorReserved;
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+        // Hybrid PQC: hand the pending ML-DSA operational public key to the commissioner's CA in
+        // vendor_reserved1, so it can be certified in the NOC. The DAC attestation signature over
+        // NOCSRElements below authenticates it. No ML-DSA proof-of-possession: a NOC carrying a
+        // key its holder can't use is useless in CASE, which demands a signature from that key.
+        Crypto::DilithiumPublicKey pendingAltPubKey;
+        if (fabricTable.GetPendingOperationalAltPublicKey(pendingAltPubKey) == CHIP_NO_ERROR)
+        {
+            vendorReserved1 = ByteSpan(pendingAltPubKey.ConstBytes(), pendingAltPubKey.Length());
+            ChipLogProgress(Zcl, "OpCreds: [PQC] CSRResponse carries pending " CHIP_PQC_DILITHIUM_NAME " operational public key");
+        }
+#endif
+
         // Encode the NOCSR elements with the CSR and Nonce
-        nocsrLengthEstimate = TLV::EstimateStructOverhead(csrSpan.size(),  // CSR buffer
-                                                          CSRNonce.size(), // CSR Nonce
-                                                          0u               // no vendor reserved data
+        nocsrLengthEstimate = TLV::EstimateStructOverhead(csrSpan.size(),        // CSR buffer
+                                                          CSRNonce.size(),       // CSR Nonce
+                                                          vendorReserved1.size() // PQC alt public key (or empty)
         );
 
         if (!nocsrElements.Alloc(nocsrLengthEstimate + attestationChallenge.size()))
@@ -361,7 +375,7 @@ std::optional<DataModel::ActionReturnStatus> HandleCSRRequest(CommandHandler * c
 
         VerifyOrExit(nocsrElementsSpan.size() >= nocsrLengthEstimate, errorStatus = Status::ConstraintError);
 
-        err = Credentials::ConstructNOCSRElements(ByteSpan{ csrSpan.data(), csrSpan.size() }, CSRNonce, kNoVendorReserved,
+        err = Credentials::ConstructNOCSRElements(ByteSpan{ csrSpan.data(), csrSpan.size() }, CSRNonce, vendorReserved1,
                                                   kNoVendorReserved, kNoVendorReserved, nocsrElementsSpan);
         VerifyOrExit(err == CHIP_NO_ERROR, errorStatus = Status::Failure);
 

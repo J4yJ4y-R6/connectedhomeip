@@ -47,6 +47,14 @@
 #include <protocols/secure_channel/CASEServer.h>
 #include <protocols/secure_channel/CASESession.h>
 
+// "1280 bytes must be enough by definition" holds for classical certs only: hybrid PQC NOC/ICAC
+// carry ML-DSA key + alt-signature extensions (~4 KB each), so the TooLong* cases need more room.
+#if CHIP_PQC_NOC_ALTSIG
+static constexpr size_t kParsingTestBufferSize = 1280 + 2 * chip::Credentials::kMaxCHIPCertLength + chip::Crypto::kDilithium_Signature_Length;
+#else
+static constexpr size_t kParsingTestBufferSize = 1280;
+#endif
+
 using namespace chip;
 using namespace Credentials;
 using namespace TestCerts;
@@ -963,7 +971,7 @@ struct Sigma1FutureProofTlvElementNoStructEnd : public BadSigma1ParamsBase
 TEST_F(TestCASESession, Sigma1ParsingTest)
 {
     // 1280 bytes must be enough by definition.
-    constexpr size_t bufferSize = 1280;
+    constexpr size_t bufferSize = kParsingTestBufferSize;
     chip::Platform::ScopedMemoryBuffer<uint8_t> mem;
     EXPECT_TRUE(mem.Calloc(bufferSize));
 
@@ -1103,6 +1111,10 @@ constexpr size_t kMaxMsgR2SignedEncLen =
                                 kMax_ECDSA_Signature_Length,                 // signature
                                 SessionResumptionStorage::kResumptionIdSize, // resumptionID
                                 kCaseOverheadForFutureTbeData                // extra bytes for future-proofing
+#if CHIP_PQC_NOC_ALTSIG
+                                ,
+                                kDilithium_Signature_Length // must mirror CASESession's ceiling
+#endif
     );
 
 struct Sigma2Params
@@ -1265,7 +1277,7 @@ struct Sigma2FutureProofTlvElementNoStructEnd : public BadSigma2ParamsBase
 TEST_F(TestCASESession, Sigma2ParsingTest)
 {
     // 1280 bytes must be enough by definition.
-    constexpr size_t bufferSize = 1280;
+    constexpr size_t bufferSize = kParsingTestBufferSize;
     chip::Platform::ScopedMemoryBuffer<uint8_t> mem;
     EXPECT_TRUE(mem.Calloc(bufferSize));
 
@@ -1539,7 +1551,7 @@ struct Sigma2ResumeFutureProofTlvElementNoStructEnd : public BadSigma2ResumePara
 TEST_F(TestCASESession, ParseSigma2Resume)
 {
     // 1280 bytes must be enough by definition.
-    constexpr size_t bufferSize = 1280;
+    constexpr size_t bufferSize = kParsingTestBufferSize;
     chip::Platform::ScopedMemoryBuffer<uint8_t> mem;
     EXPECT_TRUE(mem.Calloc(bufferSize));
 
@@ -2010,12 +2022,12 @@ struct Sigma2TBEWrongTags : public BadSigma2TBEParamsBase
 
 struct Sigma2TBETooLongNOC : public BadSigma2TBEParamsBase
 {
-    static constexpr size_t kResponderNOCLen = 401;
+    static constexpr size_t kResponderNOCLen = kMaxCHIPCertLength + 1;
 };
 
 struct Sigma2TBETooLongICAC : public BadSigma2TBEParamsBase
 {
-    static constexpr size_t kResponderICACLen = 401;
+    static constexpr size_t kResponderICACLen = kMaxCHIPCertLength + 1;
 };
 
 struct Sigma2TBETooLongSignature : public BadSigma2TBEParamsBase
@@ -2051,7 +2063,7 @@ struct Sigma2TBEFutureProofTlvElementNoStructEnd : public BadSigma2TBEParamsBase
 TEST_F(TestCASESession, ParseSigma2TBEData)
 {
     // 1280 bytes must be enough by definition.
-    constexpr size_t bufferSize = 1280;
+    constexpr size_t bufferSize = kParsingTestBufferSize;
     chip::Platform::ScopedMemoryBuffer<uint8_t> mem;
     EXPECT_TRUE(mem.Calloc(bufferSize));
 
@@ -2073,6 +2085,10 @@ constexpr size_t kMaxMsgR3SignedEncLen =
                                 kMaxCHIPCertLength,           // responderICAC
                                 kMax_ECDSA_Signature_Length,  // signature
                                 kCaseOverheadForFutureTbeData // extra bytes for future-proofing
+#if CHIP_PQC_NOC_ALTSIG
+                                ,
+                                kDilithium_Signature_Length // must mirror CASESession's ceiling
+#endif
     );
 
 struct Sigma3Params
@@ -2186,7 +2202,7 @@ struct Sigma3FutureProofTlvElementNoStructEnd : public BadSigma3ParamsBase
 TEST_F(TestCASESession, Sigma3ParsingTest)
 {
     // 1280 bytes must be enough by definition.
-    constexpr size_t bufferSize = 1280;
+    constexpr size_t bufferSize = kParsingTestBufferSize;
     chip::Platform::ScopedMemoryBuffer<uint8_t> mem;
     EXPECT_TRUE(mem.Calloc(bufferSize));
 
@@ -2301,12 +2317,12 @@ struct Sigma3TBEWrongTags : public BadSigma3TBEParamsBase
 
 struct Sigma3TBETooLongNOC : public BadSigma3TBEParamsBase
 {
-    static constexpr size_t kInitiatorNOCLen = 401;
+    static constexpr size_t kInitiatorNOCLen = kMaxCHIPCertLength + 1;
 };
 
 struct Sigma3TBETooLongICAC : public BadSigma3TBEParamsBase
 {
-    static constexpr size_t kInitiatorICACLen = 401;
+    static constexpr size_t kInitiatorICACLen = kMaxCHIPCertLength + 1;
 };
 
 struct Sigma3TBETooLongSignature : public BadSigma3TBEParamsBase
@@ -2332,7 +2348,7 @@ struct Sigma3TBEFutureProofTlvElementNoStructEnd : public BadSigma3TBEParamsBase
 TEST_F(TestCASESession, ParseSigma3TBEData)
 {
     // 1280 bytes must be enough by definition.
-    constexpr size_t bufferSize = 1280;
+    constexpr size_t bufferSize = kParsingTestBufferSize;
     chip::Platform::ScopedMemoryBuffer<uint8_t> mem;
     EXPECT_TRUE(mem.Calloc(bufferSize));
 

@@ -219,6 +219,11 @@ private:
     chip::FabricId CurrentCommissionerId();
 
     static std::map<CommissionerIdentity, std::unique_ptr<ChipDeviceCommissioner>> mCommissioners;
+#if CHIP_PQC_NOC_ALTSIG
+    // Hybrid PQC: per-commissioner ML-DSA operational key, certified in its NOC and attached to
+    // its fabric (externally owned, like the P-256 ephemeral op key). Lives as long as the commissioner.
+    static std::map<CommissionerIdentity, std::unique_ptr<chip::Crypto::DilithiumKeypair>> sCommissionerAltKeys;
+#endif
     static std::set<CHIPCommand *> sDeferredCleanups;
 
     chip::Optional<char *> mCommissionerName;

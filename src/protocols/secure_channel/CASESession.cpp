@@ -68,9 +68,9 @@ enum class TBEDataTags : uint8_t
     kSignature    = 3,
     kResumptionID = 4,
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    // Hybrid PQC extension: ephemeral Dilithium-3 pubkey + signature carried inside the
-    // encrypted TBE blob alongside the ECDSA signature. Both signatures must verify.
-    kDilithiumPubKey    = 5,
+    // Hybrid PQC extension: ML-DSA signature over the same TBS data as kSignature, made with
+    // the sender's operational ML-DSA key certified in its NOC (alt-public-key extension).
+    // Tag 5 (formerly an ephemeral, uncertified ML-DSA public key) is retired and stays unused.
     kDilithiumSignature = 6,
 #endif
 };
@@ -95,7 +95,7 @@ enum class Sigma1Tags : uint8_t
     kResumptionID           = 6,
     kResume1MIC             = 7,
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC extension: Kyber-768 initiator public key (1184 B).
+    // Hybrid PQC extension: ML-KEM initiator public key (kKyber_PublicKey_Length, 800 B at ML-KEM-512).
     kInitiatorKyberPubKey = 100,
 #endif
 };
@@ -108,7 +108,7 @@ enum class Sigma2Tags : uint8_t
     kEncrypted2             = 4,
     kResponderSessionParams = 5,
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC extension: Kyber-768 ciphertext from responder's encapsulation (1088 B).
+    // Hybrid PQC extension: ML-KEM ciphertext from responder's encapsulation (kKyber_Ciphertext_Length, 768 B at ML-KEM-512).
     kKyberCiphertext = 100,
 #endif
 };
@@ -773,7 +773,7 @@ CHIP_ERROR CASESession::SendSigma1()
     encodeSigma1Inputs.initiatorEphPubKey = &mEphemeralKey->Pubkey();
 
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC: generate Kyber-768 keypair and ship its public key in Sigma1.
+    // Hybrid PQC: generate ML-KEM keypair and ship its public key in Sigma1.
     ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: generating " CHIP_PQC_KYBER_NAME " initiator keypair");
     ReturnErrorOnFailure(mKyberKeypair.Initialize());
     mKyberKeypairInitialized = true;
@@ -1290,8 +1290,6 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     // Construct Sigma2 TBS Data
     P256ECDSASignature tbsData2Signature;
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    Crypto::DilithiumKeypair responderDilithiumKp;
-    Crypto::DilithiumPublicKey responderDilithiumPubKey;
     Crypto::DilithiumSignature responderDilithiumSig;
     bool responderDilithiumReady = false;
 #endif
@@ -1313,13 +1311,22 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
         ReturnErrorOnFailure(mFabricsTable->SignWithOpKeypair(mFabricIndex, msgR2SignedSpan, tbsData2Signature));
 
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-        // Generate the ephemeral Dilithium-3 keypair and sign the same TBS data. The pubkey and
-        // signature are serialized into TBE2 below so the initiator can verify them peer-to-peer.
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: signing TBSData2 with ephemeral " CHIP_PQC_DILITHIUM_NAME "");
-        ReturnErrorOnFailure(responderDilithiumKp.Initialize());
-        ReturnErrorOnFailure(responderDilithiumKp.Sign(msgR2SignedSpan.data(), msgR2SignedSpan.size(), responderDilithiumSig));
-        ReturnErrorOnFailure(responderDilithiumKp.Pubkey(responderDilithiumPubKey));
-        responderDilithiumReady = true;
+        // Sign the same TBS data with our NOC-certified ML-DSA operational key. KEY_NOT_FOUND
+        // means a classical-only fabric: send ECDSA only (the peer then expects nothing more).
+        CHIP_ERROR altErr = mFabricsTable->SignWithOpAltKeypair(mFabricIndex, msgR2SignedSpan, responderDilithiumSig);
+        if (altErr == CHIP_NO_ERROR)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: signed TBSData2 with NOC-certified " CHIP_PQC_DILITHIUM_NAME " key");
+            responderDilithiumReady = true;
+        }
+        else if (altErr == CHIP_ERROR_KEY_NOT_FOUND)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: classical-only fabric, no " CHIP_PQC_DILITHIUM_NAME " signature");
+        }
+        else
+        {
+            return altErr;
+        }
 #endif
     }
     // Construct Sigma2 TBE Data
@@ -1329,8 +1336,7 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
                                                       SessionResumptionStorage::kResumptionIdSize  // resumptionID
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
                                                       ,
-                                                      Crypto::kDilithium_PublicKey_Length,         // dilithiumPubKey
-                                                      Crypto::kDilithium_Signature_Length          // dilithiumSignature
+                                                      Crypto::kDilithium_Signature_Length // dilithiumSignature
 #endif
     );
 
@@ -1374,9 +1380,6 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
     if (responderDilithiumReady)
     {
-        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumPubKey),
-                                                responderDilithiumPubKey.ConstBytes(),
-                                                static_cast<uint32_t>(responderDilithiumPubKey.Length())));
         ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumSignature),
                                                 responderDilithiumSig.ConstBytes(),
                                                 static_cast<uint32_t>(responderDilithiumSig.Length())));
@@ -1664,15 +1667,17 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
     // Validate responder identity located in msgR2Decrypted
     // Constructing responder identity
     P256PublicKey responderPublicKey;
+    // PQC: responder's ML-DSA key, certified by the hybrid chain (span into responderNOC); empty on a classical fabric.
+    ByteSpan responderAltPublicKey;
     {
         NodeId responderNodeId;
 
         CompressedFabricId unused;
         FabricId responderFabricId;
         ReturnErrorOnFailure(SetEffectiveTime());
-        ReturnErrorOnFailure(mFabricsTable->VerifyCredentials(mFabricIndex, parsedSigma2TBEData.responderNOC,
-                                                              parsedSigma2TBEData.responderICAC, mValidContext, unused,
-                                                              responderFabricId, responderNodeId, responderPublicKey));
+        ReturnErrorOnFailure(mFabricsTable->VerifyCredentials(
+            mFabricIndex, parsedSigma2TBEData.responderNOC, parsedSigma2TBEData.responderICAC, mValidContext, unused,
+            responderFabricId, responderNodeId, responderPublicKey, nullptr, &responderAltPublicKey));
         VerifyOrReturnError(fabricId == responderFabricId, CHIP_ERROR_INVALID_CASE_PARAMETER);
         // Verify that responderNodeId (from responderNOC) matches one that was included
         // in the computation of the Destination Identifier when generating Sigma1.
@@ -1699,16 +1704,19 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
                                                                          parsedSigma2TBEData.tbsData2Signature));
 
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    if (parsedSigma2TBEData.dilithiumPresent)
+    // A hybrid fabric's NOC certifies an ML-DSA key: its signature is then mandatory (fail closed).
+    if (!responderAltPublicKey.empty())
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: verifying responder's " CHIP_PQC_DILITHIUM_NAME " signature over TBSData2");
-        Crypto::DilithiumKeypair verifier;
-        ReturnErrorOnFailure(verifier.Verify(parsedSigma2TBEData.dilithiumPubKey, msgR2SignedSpan.data(),
-                                             msgR2SignedSpan.size(), parsedSigma2TBEData.dilithiumSignature));
+        VerifyOrReturnError(parsedSigma2TBEData.dilithiumPresent, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        ChipLogProgress(SecureChannel,
+                        "[PQC] CASE Sigma2: verifying responder's " CHIP_PQC_DILITHIUM_NAME " signature against its NOC key");
+        ReturnErrorOnFailure(Crypto::DilithiumKeypair::VerifyRaw(
+            responderAltPublicKey.data(), responderAltPublicKey.size(), msgR2SignedSpan.data(), msgR2SignedSpan.size(),
+            parsedSigma2TBEData.dilithiumSignature.ConstBytes(), parsedSigma2TBEData.dilithiumSignature.Length()));
     }
     else
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: responder did not advertise " CHIP_PQC_DILITHIUM_NAME " signature");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: classical-only fabric, ECDSA only");
     }
 #endif
 
@@ -1762,8 +1770,7 @@ CHIP_ERROR CASESession::ParseSigma2(ContiguousBufferTLVReader & tlvReader, Parse
                                                          kCaseOverheadForFutureTBEData                // extra bytes for future-proofing
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
                                                          ,
-                                                         Crypto::kDilithium_PublicKey_Length,         // dilithiumPubKey
-                                                         Crypto::kDilithium_Signature_Length          // dilithiumSignature
+                                                         Crypto::kDilithium_Signature_Length // dilithiumSignature
 #endif
     );
 
@@ -1850,16 +1857,10 @@ CHIP_ERROR CASESession::ParseSigma2TBEData(ContiguousBufferTLVReader & decrypted
                         CHIP_ERROR_INVALID_CASE_PARAMETER);
 
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    // Optional Dilithium-3 pubkey + signature, written by the PQC responder.
+    // Optional ML-DSA signature, written by a responder on a hybrid fabric.
     CHIP_ERROR nextErr = decryptedDataTlvReader.Next();
-    if (nextErr == CHIP_NO_ERROR && decryptedDataTlvReader.GetTag() == AsTlvContextTag(TBEDataTags::kDilithiumPubKey))
+    if (nextErr == CHIP_NO_ERROR && decryptedDataTlvReader.GetTag() == AsTlvContextTag(TBEDataTags::kDilithiumSignature))
     {
-        ByteSpan pubKeySpan;
-        ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(pubKeySpan));
-        VerifyOrReturnError(pubKeySpan.size() == Crypto::kDilithium_PublicKey_Length, CHIP_ERROR_INVALID_CASE_PARAMETER);
-        ReturnErrorOnFailure(outParsedSigma2TBE.dilithiumPubKey.SetBytes(pubKeySpan.data(), pubKeySpan.size()));
-
-        ReturnErrorOnFailure(decryptedDataTlvReader.Next(AsTlvContextTag(TBEDataTags::kDilithiumSignature)));
         ByteSpan sigSpan;
         ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(sigSpan));
         VerifyOrReturnError(sigSpan.size() == Crypto::kDilithium_Signature_Length, CHIP_ERROR_INVALID_CASE_PARAMETER);
@@ -1977,14 +1978,24 @@ CHIP_ERROR CASESession::SendSigma3b(SendSigma3Data & data, bool & cancel)
     }
 
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    // Sign TBSData3 with an ephemeral Dilithium-3 keypair; pubkey + signature are serialized into
-    // TBE3 below so the responder can verify peer-to-peer alongside ECDSA.
+    // Sign TBSData3 with our NOC-certified ML-DSA operational key (same key source as ECDSA above).
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: signing TBSData3 with ephemeral " CHIP_PQC_DILITHIUM_NAME "");
-        Crypto::DilithiumKeypair dilithiumKp;
-        ReturnErrorOnFailure(dilithiumKp.Initialize());
-        ReturnErrorOnFailure(dilithiumKp.Sign(data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(), data.dilithiumSignature));
-        ReturnErrorOnFailure(dilithiumKp.Pubkey(data.dilithiumPubKey));
+        CHIP_ERROR altErr = (data.keystore != nullptr)
+            ? data.keystore->SignWithOpAltKeypair(data.fabricIndex, data.msgR3SignedSpan, data.dilithiumSignature)
+            : data.fabricTable->SignWithOpAltKeypair(data.fabricIndex, data.msgR3SignedSpan, data.dilithiumSignature);
+        if (altErr == CHIP_NO_ERROR)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: signed TBSData3 with NOC-certified " CHIP_PQC_DILITHIUM_NAME " key");
+            data.dilithiumReady = true;
+        }
+        else if (altErr == CHIP_ERROR_KEY_NOT_FOUND)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: classical-only fabric, no " CHIP_PQC_DILITHIUM_NAME " signature");
+        }
+        else
+        {
+            return altErr;
+        }
     }
 #endif
 
@@ -1994,10 +2005,10 @@ CHIP_ERROR CASESession::SendSigma3b(SendSigma3Data & data, bool & cancel)
     data.msg_r3_encrypted_len =
         TLV::EstimateStructOverhead(data.nocCert.size(), data.icaCert.size(), data.tbsData3Signature.Length()
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-                                    ,
-                                    Crypto::kDilithium_PublicKey_Length, Crypto::kDilithium_Signature_Length
+                                                                                  ,
+                                    Crypto::kDilithium_Signature_Length
 #endif
-                                    );
+        );
 
     VerifyOrReturnError(data.msg_R3_Encrypted.Alloc(data.msg_r3_encrypted_len + CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES),
                         CHIP_ERROR_NO_MEMORY);
@@ -2026,12 +2037,12 @@ CHIP_ERROR CASESession::SendSigma3b(SendSigma3Data & data, bool & cancel)
         ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kSignature), data.tbsData3Signature.ConstBytes(),
                                                 static_cast<uint32_t>(data.tbsData3Signature.Length())));
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumPubKey),
-                                                data.dilithiumPubKey.ConstBytes(),
-                                                static_cast<uint32_t>(data.dilithiumPubKey.Length())));
-        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumSignature),
-                                                data.dilithiumSignature.ConstBytes(),
-                                                static_cast<uint32_t>(data.dilithiumSignature.Length())));
+        if (data.dilithiumReady)
+        {
+            ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumSignature),
+                                                    data.dilithiumSignature.ConstBytes(),
+                                                    static_cast<uint32_t>(data.dilithiumSignature.Length())));
+        }
 #endif
         ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
         ReturnErrorOnFailure(tlvWriter.Finalize());
@@ -2264,8 +2275,7 @@ CHIP_ERROR CASESession::ParseSigma3(ContiguousBufferTLVReader & tlvReader,
                                                          kCaseOverheadForFutureTBEData        // extra bytes for future-proofing
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
                                                          ,
-                                                         Crypto::kDilithium_PublicKey_Length, // dilithiumPubKey
-                                                         Crypto::kDilithium_Signature_Length  // dilithiumSignature
+                                                         Crypto::kDilithium_Signature_Length // dilithiumSignature
 #endif
     );
 
@@ -2315,16 +2325,10 @@ CHIP_ERROR CASESession::ParseSigma3TBEData(ContiguousBufferTLVReader & decrypted
                                                          outHandleSigma3TBEData.tbsData3Signature.Length()));
 
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    // Optional Dilithium-3 pubkey + signature, written by the PQC initiator.
+    // Optional ML-DSA signature, written by an initiator on a hybrid fabric.
     CHIP_ERROR nextErr = decryptedDataTlvReader.Next();
-    if (nextErr == CHIP_NO_ERROR && decryptedDataTlvReader.GetTag() == AsTlvContextTag(TBEDataTags::kDilithiumPubKey))
+    if (nextErr == CHIP_NO_ERROR && decryptedDataTlvReader.GetTag() == AsTlvContextTag(TBEDataTags::kDilithiumSignature))
     {
-        ByteSpan pubKeySpan;
-        ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(pubKeySpan));
-        VerifyOrReturnError(pubKeySpan.size() == Crypto::kDilithium_PublicKey_Length, CHIP_ERROR_INVALID_CASE_PARAMETER);
-        ReturnErrorOnFailure(outHandleSigma3TBEData.dilithiumPubKey.SetBytes(pubKeySpan.data(), pubKeySpan.size()));
-
-        ReturnErrorOnFailure(decryptedDataTlvReader.Next(AsTlvContextTag(TBEDataTags::kDilithiumSignature)));
         ByteSpan sigSpan;
         ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(sigSpan));
         VerifyOrReturnError(sigSpan.size() == Crypto::kDilithium_Signature_Length, CHIP_ERROR_INVALID_CASE_PARAMETER);
@@ -2352,8 +2356,11 @@ CHIP_ERROR CASESession::HandleSigma3b(HandleSigma3Data & data, bool & cancel)
     CompressedFabricId unused;
     FabricId initiatorFabricId;
     P256PublicKey initiatorPublicKey;
+    // PQC: initiator's ML-DSA key, certified by the hybrid chain (span into initiatorNOC); empty on a classical fabric.
+    ByteSpan initiatorAltPublicKey;
     ReturnErrorOnFailure(FabricTable::VerifyCredentials(data.initiatorNOC, data.initiatorICAC, data.fabricRCAC, data.validContext,
-                                                        unused, initiatorFabricId, data.initiatorNodeId, initiatorPublicKey));
+                                                        unused, initiatorFabricId, data.initiatorNodeId, initiatorPublicKey,
+                                                        nullptr, &initiatorAltPublicKey));
     VerifyOrReturnError(data.fabricId == initiatorFabricId, CHIP_ERROR_INVALID_CASE_PARAMETER);
 
     // Step 7 - Validate Signature
@@ -2361,16 +2368,19 @@ CHIP_ERROR CASESession::HandleSigma3b(HandleSigma3Data & data, bool & cancel)
                                                                          data.tbsData3Signature));
 
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-    if (data.dilithiumPresent)
+    // A hybrid fabric's NOC certifies an ML-DSA key: its signature is then mandatory (fail closed).
+    if (!initiatorAltPublicKey.empty())
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: verifying initiator's " CHIP_PQC_DILITHIUM_NAME " signature over TBSData3");
-        Crypto::DilithiumKeypair verifier;
-        ReturnErrorOnFailure(verifier.Verify(data.dilithiumPubKey, data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(),
-                                             data.dilithiumSignature));
+        VerifyOrReturnError(data.dilithiumPresent, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        ChipLogProgress(SecureChannel,
+                        "[PQC] CASE Sigma3: verifying initiator's " CHIP_PQC_DILITHIUM_NAME " signature against its NOC key");
+        ReturnErrorOnFailure(Crypto::DilithiumKeypair::VerifyRaw(
+            initiatorAltPublicKey.data(), initiatorAltPublicKey.size(), data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(),
+            data.dilithiumSignature.ConstBytes(), data.dilithiumSignature.Length()));
     }
     else
     {
-        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: initiator did not advertise " CHIP_PQC_DILITHIUM_NAME " signature");
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: classical-only fabric, ECDSA only");
     }
 #endif
 
@@ -2442,7 +2452,7 @@ CHIP_ERROR CASESession::DeriveSigmaKey(const ByteSpan & salt, const ByteSpan & i
 CHIP_ERROR CASESession::MixKyberSharedSecretIntoMainSecret()
 {
     // The session-key derivation step uses mSharedSecret (a P256ECDHDerivedSecret of 32 B).
-    // Bind the PQC exchange to every downstream HKDF by replacing it with SHA-256(ECDH || Kyber).
+    // Bind the PQC exchange to every downstream HKDF by replacing it with SHA-256(ECDH || ML-KEM).
     VerifyOrReturnError(mKyberSecretReady, CHIP_ERROR_INCORRECT_STATE);
 
     Crypto::Hash_SHA256_stream hash;

@@ -29,10 +29,10 @@
 #define CASE_BENCHMARK_MAX_TASKS 24
 
 #ifndef CHIP_PQC_KYBER_K
-#define CHIP_PQC_KYBER_K 3
+#define CHIP_PQC_KYBER_K 2
 #endif
 #ifndef CHIP_PQC_DILITHIUM_MODE
-#define CHIP_PQC_DILITHIUM_MODE 3
+#define CHIP_PQC_DILITHIUM_MODE 2
 #endif
 // ML-KEM-512/768/1024 for K=2/3/4; ML-DSA-44/65/87 for mode 2/3/5.
 #define BENCH_MLKEM_2 512
@@ -241,7 +241,7 @@ extern "C" void MatterPaseBenchmarkOnResponderStart(void)
 
 extern "C" void MatterPaseBenchmarkOnResponderSessionEstablished(void)
 {
-    // PASE has no signatures, so there is no Dilithium variant.
+    // PASE has no signatures, so there is no ML-DSA variant.
 #if CHIP_CRYPTO_PQC
     BenchEnd("MATTER_PASE", BENCH_MLKEM_NAME, BENCH_MLKEM_LEVEL, 0);
 #else

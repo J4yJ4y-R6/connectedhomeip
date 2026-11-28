@@ -458,21 +458,23 @@
  *  @brief
  *      The PacketBuffer ceiling used by CHIP_CRYPTO_PQC builds, on both socket and LwIP platforms.
  *
- *      Kyber-only (the default): Sigma2 carries the responder NOC/ICAC (~1 KB) plus a 1088-byte
- *      Kyber-768 ciphertext, and Sigma1 a 1184-byte Kyber-768 public key. Measured on ESP32:
- *      Sigma1 = 1384 B, Sigma2 = 1843 B, so 2304 (incl. header reserve) leaves ~400 B margin.
+ *      ML-KEM only: Sigma2 carries the responder NOC/ICAC (~1 KB) plus the ML-KEM ciphertext, and
+ *      Sigma1 the ML-KEM public key. Measured on ESP32 at ML-KEM-768 (1088 B ct, 1184 B pk):
+ *      Sigma1 = 1384 B, Sigma2 = 1843 B, so 2304 (incl. header reserve) leaves ~400 B margin;
+ *      the default ML-KEM-512 (768 B ct, 800 B pk) is smaller.
  *      Do not over-size: on ESP32 PBUF_RAM every buffer costs this much contiguous heap, and at
- *      4096 the Sigma2 send intermittently failed with "PacketBuffer: pool EMPTY". With CHIP_CRYPTO_PQC_DILITHIUM the ephemeral Dilithium-3 public key (1952 bytes) and
- *      signature (3309 bytes) push Sigma2 to ~7.7 KB, hence the larger ceiling.
+ *      4096 the Sigma2 send intermittently failed with "PacketBuffer: pool EMPTY". With CHIP_CRYPTO_PQC_DILITHIUM the ephemeral ML-DSA public key and
+ *      signature are added as well (ML-DSA-44: 1312 + 2420 B; ML-DSA-65: 1952 + 3309 B, which
+ *      measured ~7.7 KB Sigma2), hence the larger ceiling.
  *
  *      Note this is also the per-buffer allocation size when packet buffers come from the lwIP heap
  *      (CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM), so it is charged against free heap on every
  *      PacketBuffer - keep it no larger than the largest message actually sent.
  */
 #ifndef CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX
-// Largest Sigma2 = classical part + Kyber ciphertext (+ Dilithium pubkey + signature). The classical
-// part is ~1.2 KB measured (2304 - 1088 for Kyber-768); with Dilithium 3.2 KB covers the same plus
-// margin. (Kyber ct, Dilithium pk + sig) per level: K=2 768 | K=3 1088 | K=4 1568; D2 3732 | D3 5261 | D5 7219.
+// Largest Sigma2 = classical part + ML-KEM ciphertext (+ ML-DSA pubkey + signature). The classical
+// part is ~1.2 KB measured (2304 - 1088 for ML-KEM-768); with ML-DSA 3.2 KB covers the same plus
+// margin. (ML-KEM ct, ML-DSA pk + sig) per level: K=2 768 | K=3 1088 | K=4 1568; D2 3732 | D3 5261 | D5 7219.
 #if CHIP_PQC_KYBER_K == 2
 #define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 768
 #elif CHIP_PQC_KYBER_K == 4

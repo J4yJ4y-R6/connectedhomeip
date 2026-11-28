@@ -1,14 +1,20 @@
 # Running Matter with PQC Enabled
 
+> **Current state (supersedes older details below):** the backend is the in-tree OQS-API shim in
+> `third_party/oqs/` over PQClean / mlkem-opt (ML-KEM) and mldsa-native (ML-DSA), with no BoringSSL and no
+> liboqs library. The default level is ML-KEM-512 / ML-DSA-44, selectable via `chip_pqc_kyber_k` = 2/3/4 and
+> `chip_pqc_dilithium_mode` = 2/3/5 (CMake: `MATTERBENCH_PQC_KYBER_K` / `MATTERBENCH_PQC_DILITHIUM_MODE`).
+> See `PQC_CHANGES.md` for the authoritative change list.
+
 ## Quick Start: PQC-Enabled Server
 
-To build and run a Matter server with **Kyber-768 and Dilithium-3 support**:
+To build and run a Matter server with **ML-KEM-512 and ML-DSA-44 support**:
 
 ```bash
 cd /home/j4yj4y/master/connectedhomeip
 source scripts/activate.sh
 
-# Build with PQC enabled (includes real Kyber + Dilithium)
+# Build with PQC enabled (includes real ML-KEM + ML-DSA)
 gn gen out/pqc_server --args='\
   chip_crypto="mbedtls" \
   chip_crypto_pqc=true \
@@ -27,19 +33,19 @@ ninja -C out/pqc_server chip-tool
 
 When compiled with `chip_crypto_pqc=true`, the server includes:
 
-✅ **Kyber-768** — Post-quantum Key Encapsulation Mechanism (KEM)
+✅ **ML-KEM-512** — Post-quantum Key Encapsulation Mechanism (KEM)
 - Used for session key establishment alongside ECDH
-- Ciphertext size: 1088 bytes
+- Ciphertext size: 768 bytes (ML-KEM-512; 1088 / 1568 at 768 / 1024)
 - Shared secret: 32 bytes
 
-✅ **Dilithium-3** — Post-quantum Digital Signature
+✅ **ML-DSA-44** — Post-quantum Digital Signature
 - Used for device attestation and message signing
-- Signature size: 3293 bytes
-- Public key size: 1952 bytes
+- Signature size: 2420 bytes (ML-DSA-44; 3309 / 4627 at 65 / 87)
+- Public key size: 1312 bytes (ML-DSA-44; 1952 / 2592 at 65 / 87)
 
-✅ **Hybrid Mode** — Combines classical ECDH + quantum-safe Kyber
-- Final session key = ECDH secret (32B) || Kyber secret (32B) = 64 bytes
-- Backwards compatible: if peer doesn't support Kyber, falls back to ECDH alone
+✅ **Hybrid Mode** — Combines classical ECDH + quantum-safe ML-KEM
+- Final session key = ECDH secret (32B) || ML-KEM secret (32B) = 64 bytes
+- Backwards compatible: if peer doesn't support ML-KEM, falls back to ECDH alone
 - Quantum-resistant even if ECDH is broken
 
 ## How It Works
@@ -49,24 +55,24 @@ When compiled with `chip_crypto_pqc=true`, the server includes:
 ```
 Initiator                         Responder
    |                               |
-   |-------- Sigma 1 ------->|  (Send ephemeral ECDH + Kyber pubkeys)
+   |-------- Sigma 1 ------->|  (Send ephemeral ECDH + ML-KEM pubkeys)
    |                         |
-   |<------- Sigma 2 --------|  (Send responder pubkeys + Kyber ciphertext)
+   |<------- Sigma 2 --------|  (Send responder pubkeys + ML-KEM ciphertext)
    |                         |
    |-------- Sigma 3 ------->|  (Send confirmation)
    |
-   v (Shared secret = ECDH || Kyber)
+   v (Shared secret = ECDH || ML-KEM)
 ```
 
 **Sigma 1** (Initiator → Responder):
 - Initiator ephemeral ECDH public key (65 bytes)
-- Initiator ephemeral Kyber public key (1184 bytes)
+- Initiator ephemeral ML-KEM public key (800 bytes at ML-KEM-512)
 - Random nonce, session ID, etc.
 
 **Sigma 2** (Responder → Initiator):
 - Responder ephemeral ECDH public key (65 bytes)
-- Responder ephemeral Kyber encapsulation ciphertext (1088 bytes)
-- Encrypted certificate chain + Dilithium signature
+- Responder ephemeral ML-KEM encapsulation ciphertext (768 bytes at ML-KEM-512)
+- Encrypted certificate chain + ML-DSA signature
 
 **Sigma 3** (Initiator → Responder):
 - Confirmation that key agreement succeeded
@@ -75,32 +81,32 @@ Initiator                         Responder
 
 When provisioning or verifying device identity:
 
-✅ **Certificate Signing** — Uses Dilithium instead of ECDSA
-- Operational certificates signed with Dilithium-3
-- NOC (Node Operational Certificate): 3293-byte signature
+✅ **Certificate Signing** — Uses ML-DSA instead of ECDSA
+- Operational certificates signed with ML-DSA-44
+- NOC (Node Operational Certificate): 2420-byte signature (ML-DSA-44)
 - Supports hybrid chains: Root → Intermediate → Device
 
-✅ **Signature Verification** — All signatures verified with Dilithium
+✅ **Signature Verification** — All signatures verified with ML-DSA
 - Validates message authenticity using quantum-safe scheme
 - Protects against future cryptanalytic breaks
 
 ## Protocol Compatibility
 
 ### PQC to PQC (Full quantum safety):
-- Both peers support Kyber + Dilithium
-- Session uses hybrid ECDH+Kyber key agreement
-- Signatures verified with Dilithium
+- Both peers support ML-KEM + ML-DSA
+- Session uses hybrid ECDH+ML-KEM key agreement
+- Signatures verified with ML-DSA
 - ✅ Quantum-resistant
 
 ### PQC to Non-PQC (Graceful degradation):
 - PQC server can communicate with ECDH-only clients
-- Falls back to ECDH-only key agreement (no Kyber)
-- Uses ECDSA signatures (no Dilithium)
+- Falls back to ECDH-only key agreement (no ML-KEM)
+- Uses ECDSA signatures (no ML-DSA)
 - ⚠️ Classically secure but not quantum-resistant
 
 ### Forcing PQC-Only Mode (Future):
 - Set `chip_crypto_pqc_mandatory=true` (not yet implemented)
-- Rejects connections that don't support Kyber/Dilithium
+- Rejects connections that don't support ML-KEM/ML-DSA
 - Ensures quantum-safe communications
 
 ## Verifying PQC is Active
@@ -108,28 +114,28 @@ When provisioning or verifying device identity:
 Check that real crypto is compiled in (not stubs):
 
 ```bash
-# Should show Kyber symbols from reference implementation
-nm ./out/pqc_server/libChipCrypto.a | grep pqcrystals
+# Should show ML-KEM symbols from PQClean
+nm ./out/pqc_server/libChipCrypto.a | grep -i mlkem
 
-# Should show Dilithium symbols from BoringSSL
+# Should show ML-DSA symbols from mldsa-native
 nm ./out/pqc_server/libChipCrypto.a | grep DILITHIUM
 ```
 
 Output shows functions like:
 ```
-pqcrystals_kyber768_ref_keypair
-pqcrystals_kyber768_ref_enc
-pqcrystals_kyber768_ref_dec
+PQCLEAN_MLKEM512_CLEAN_crypto_kem_keypair
+PQCLEAN_MLKEM512_CLEAN_crypto_kem_enc
+PQCLEAN_MLKEM512_CLEAN_crypto_kem_dec
 ```
 
 ## Performance Considerations
 
-**Kyber Performance** (on typical x64 host):
+**ML-KEM Performance** (on typical x64 host):
 - Keypair generation: ~1ms
 - Encapsulation: ~1ms
 - Decapsulation: ~1ms
 
-**Dilithium Performance** (on typical x64 host):
+**ML-DSA Performance** (on typical x64 host):
 - Keypair generation: ~5-10ms
 - Signing: ~5-10ms per message
 - Verification: ~2-5ms per signature
@@ -137,7 +143,7 @@ pqcrystals_kyber768_ref_dec
 **Network Impact**:
 - Sigma 1 message: ~1300 bytes (vs ~200 for ECDH-only)
 - Sigma 2 message: ~1300 bytes (vs ~300 for ECDH-only)
-- Certificate chain size: 3x larger (Dilithium signatures)
+- Certificate chain size: 3x larger (ML-DSA signatures)
 
 ## Build Options Reference
 
@@ -178,11 +184,11 @@ gn gen out/esp32_pqc --args='\
 ### "gdbus-codegen not found"
 → Use `chip_enable_dbus=false` or install libglib2.0-dev
 
-### Build fails with Kyber symbol errors
-→ Ensure kyber-reference is available in workspace at: `../../../kyber-reference/`
+### Build fails with ML-KEM symbol errors
+→ Ensure the `third_party/oqs/pqclean` (and on ESP32 `mlkem-opt`) symlinks resolve
 
-### Build fails with Dilithium symbol errors  
-→ Ensure BoringSSL is correctly configured: `third_party/boringssl/repo:boringssl`
+### Build fails with ML-DSA symbol errors  
+→ Ensure the `third_party/oqs/mldsa-native` symlink resolves
 
 ### Crypto operations slow
 → Normal for first-time PQC operations. Performance improves with hardware acceleration (future work).
@@ -196,6 +202,6 @@ gn gen out/esp32_pqc --args='\
 
 ## References
 
-- **Kyber**: https://pq-crystals.org/kyber/
-- **Dilithium**: https://pq-crystals.org/dilithium/
+- **ML-KEM (FIPS 203)**: https://csrc.nist.gov/pubs/fips/203/final
+- **ML-DSA (FIPS 204)**: https://csrc.nist.gov/pubs/fips/204/final
 - **NIST PQC**: https://csrc.nist.gov/projects/post-quantum-cryptography/

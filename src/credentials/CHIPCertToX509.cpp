@@ -293,11 +293,19 @@ exit:
     return err;
 }
 
-static CHIP_ERROR DecodeConvertFutureExtension(TLVReader & tlvReader, ASN1Writer & writer, ChipCertificateData & certData)
+// omitAltSig: skip (don't write) the PQC alt-signature extension, producing the preTBS it signs.
+static CHIP_ERROR DecodeConvertFutureExtension(TLVReader & tlvReader, ASN1Writer & writer, ChipCertificateData & certData,
+                                               bool omitAltSig)
 {
     CHIP_ERROR err;
     ByteSpan extensionSequence;
     ASN1Reader reader;
+#if CHIP_PQC_NOC_ALTSIG
+    bool isAltPubKey = false;
+    bool isAltSig    = false;
+#else
+    (void) omitAltSig;
+#endif
 
     ReturnErrorOnFailure(tlvReader.Expect(kTLVType_ByteString, ContextTag(kTag_FutureExtension)));
     ReturnErrorOnFailure(tlvReader.Get(extensionSequence));
@@ -311,6 +319,14 @@ static CHIP_ERROR DecodeConvertFutureExtension(TLVReader & tlvReader, ASN1Writer
         bool critical = false;
 
         ASN1_PARSE_OBJECT_ID(extensionOID);
+
+#if CHIP_PQC_NOC_ALTSIG
+        {
+            ByteSpan oidBytes(reader.GetValue(), reader.GetValueLen());
+            isAltPubKey = oidBytes.data_equal(ByteSpan(kOID_PQC_AltPublicKey));
+            isAltSig    = oidBytes.data_equal(ByteSpan(kOID_PQC_AltSignature));
+        }
+#endif
 
         VerifyOrReturnError(extensionOID == kOID_Unknown, ASN1_ERROR_UNSUPPORTED_ENCODING);
 
@@ -327,8 +343,41 @@ static CHIP_ERROR DecodeConvertFutureExtension(TLVReader & tlvReader, ASN1Writer
 
             ASN1_PARSE_ANY;
         }
+
+#if CHIP_PQC_NOC_ALTSIG
+        if (isAltPubKey || isAltSig)
+        {
+            // extnValue OCTET STRING { OCTET STRING raw-bytes } (see EncodeFutureExtension).
+            VerifyOrReturnError(!critical, CHIP_ERROR_UNSUPPORTED_CERT_FORMAT);
+            ASN1_ENTER_ENCAPSULATED(kASN1TagClass_Universal, kASN1UniversalTag_OctetString)
+            {
+                ASN1_PARSE_ELEMENT(kASN1TagClass_Universal, kASN1UniversalTag_OctetString);
+                ByteSpan value(reader.GetValue(), reader.GetValueLen());
+                if (isAltPubKey)
+                {
+                    VerifyOrReturnError(value.size() == Crypto::kDilithium_PublicKey_Length, CHIP_ERROR_UNSUPPORTED_CERT_FORMAT);
+                    certData.mAltPublicKey = value;
+                    certData.mCertFlags.Set(CertFlags::kAltPublicKeyPresent);
+                }
+                else
+                {
+                    VerifyOrReturnError(value.size() == Crypto::kDilithium_Signature_Length, CHIP_ERROR_UNSUPPORTED_CERT_FORMAT);
+                    certData.mAltSignature = value;
+                    certData.mCertFlags.Set(CertFlags::kAltSignaturePresent);
+                }
+            }
+            ASN1_EXIT_ENCAPSULATED;
+        }
+#endif
     }
     ASN1_EXIT_SEQUENCE;
+
+#if CHIP_PQC_NOC_ALTSIG
+    if (omitAltSig && isAltSig)
+    {
+        return CHIP_NO_ERROR;
+    }
+#endif
 
     VerifyOrReturnError(CanCastTo<uint16_t>(extensionSequence.size()), ASN1_ERROR_INVALID_ENCODING);
 
@@ -339,7 +388,8 @@ exit:
     return err;
 }
 
-static CHIP_ERROR DecodeConvertExtension(TLVReader & reader, ASN1Writer & writer, ChipCertificateData & certData)
+static CHIP_ERROR DecodeConvertExtension(TLVReader & reader, ASN1Writer & writer, ChipCertificateData & certData,
+                                         bool omitAltSig = false)
 {
     CHIP_ERROR err = CHIP_NO_ERROR;
     Tag tlvTag;
@@ -351,7 +401,7 @@ static CHIP_ERROR DecodeConvertExtension(TLVReader & reader, ASN1Writer & writer
 
     if (extensionTagNum == kTag_FutureExtension)
     {
-        ReturnErrorOnFailure(DecodeConvertFutureExtension(reader, writer, certData));
+        ReturnErrorOnFailure(DecodeConvertFutureExtension(reader, writer, certData, omitAltSig));
     }
     else
     {
@@ -408,7 +458,8 @@ exit:
     return err;
 }
 
-static CHIP_ERROR DecodeConvertExtensions(TLVReader & reader, ASN1Writer & writer, ChipCertificateData & certData)
+static CHIP_ERROR DecodeConvertExtensions(TLVReader & reader, ASN1Writer & writer, ChipCertificateData & certData,
+                                          bool omitAltSig = false)
 {
     CHIP_ERROR err;
     TLVType outerContainer;
@@ -425,7 +476,7 @@ static CHIP_ERROR DecodeConvertExtensions(TLVReader & reader, ASN1Writer & write
             // Read certificate extension in the List.
             while ((err = reader.Next()) == CHIP_NO_ERROR)
             {
-                ReturnErrorOnFailure(DecodeConvertExtension(reader, writer, certData));
+                ReturnErrorOnFailure(DecodeConvertExtension(reader, writer, certData, omitAltSig));
             }
             VerifyOrReturnError(err == CHIP_END_OF_TLV, err);
         }
@@ -482,7 +533,8 @@ exit:
  *
  * @return Returns a CHIP_ERROR on error, CHIP_NO_ERROR otherwise
  **/
-static CHIP_ERROR DecodeConvertTBSCert(TLVReader & reader, ASN1Writer & writer, ChipCertificateData & certData)
+static CHIP_ERROR DecodeConvertTBSCert(TLVReader & reader, ASN1Writer & writer, ChipCertificateData & certData,
+                                       bool omitAltSig = false)
 {
     CHIP_ERROR err;
 
@@ -533,7 +585,7 @@ static CHIP_ERROR DecodeConvertTBSCert(TLVReader & reader, ASN1Writer & writer, 
         ReturnErrorOnFailure(DecodeConvertSubjectPublicKeyInfo(reader, writer, certData));
 
         // certificate extensions
-        ReturnErrorOnFailure(DecodeConvertExtensions(reader, writer, certData));
+        ReturnErrorOnFailure(DecodeConvertExtensions(reader, writer, certData, omitAltSig));
     }
     ASN1_END_SEQUENCE;
 
@@ -587,7 +639,8 @@ static CHIP_ERROR DecodeConvertTBSCertCompactIdentity(TLVReader & reader, ASN1Wr
  * to the same writer, otherwise the overall Certificate written will not be
  * valid.
  */
-static CHIP_ERROR DecodeConvertCert(TLVReader & reader, ASN1Writer & writer, ASN1Writer & tbsWriter, ChipCertificateData & certData)
+static CHIP_ERROR DecodeConvertCert(TLVReader & reader, ASN1Writer & writer, ASN1Writer & tbsWriter, ChipCertificateData & certData,
+                                    bool omitAltSig = false)
 {
     CHIP_ERROR err;
     TLVType containerType;
@@ -612,7 +665,7 @@ static CHIP_ERROR DecodeConvertCert(TLVReader & reader, ASN1Writer & writer, ASN
         }
         else
         {
-            err = DecodeConvertTBSCert(reader, tbsWriter, certData);
+            err = DecodeConvertTBSCert(reader, tbsWriter, certData, omitAltSig);
         }
         ReturnErrorOnFailure(err);
 
@@ -680,12 +733,30 @@ CHIP_ERROR DecodeChipCert(TLVReader & reader, ChipCertificateData & certData, Bi
         ASN1Writer tbsWriter;
         tbsWriter.Init(asn1TBSBuf.Get(), kMaxCHIPCertDecodeBufLength);
 
+#if CHIP_PQC_NOC_ALTSIG
+        TLVReader preTbsReader;
+        preTbsReader.Init(reader);
+#endif
+
         ReturnErrorOnFailure(DecodeConvertCert(reader, nullWriter, tbsWriter, certData));
 
         // Hash the encoded TBS certificate. Only SHA256 is supported.
         VerifyOrReturnError(certData.mSigAlgoOID == kOID_SigAlgo_ECDSAWithSHA256, CHIP_ERROR_UNSUPPORTED_SIGNATURE_TYPE);
         ReturnErrorOnFailure(Hash_SHA256(asn1TBSBuf.Get(), tbsWriter.GetLengthWritten(), certData.mTBSHash));
         certData.mCertFlags.Set(CertFlags::kTBSHashPresent);
+
+#if CHIP_PQC_NOC_ALTSIG
+        // Second pass over the same TLV, omitting the alt-signature ext: preTBS, which the
+        // issuer's ML-DSA alt-signature covers. Reuses the TBS buffer (first hash is done).
+        if (certData.mCertFlags.Has(CertFlags::kAltSignaturePresent))
+        {
+            ChipCertificateData scratch;
+            tbsWriter.Init(asn1TBSBuf.Get(), kMaxCHIPCertDecodeBufLength);
+            ReturnErrorOnFailure(DecodeConvertCert(preTbsReader, nullWriter, tbsWriter, scratch, /* omitAltSig = */ true));
+            ReturnErrorOnFailure(Hash_SHA256(asn1TBSBuf.Get(), tbsWriter.GetLengthWritten(), certData.mAltTBSHash));
+            certData.mCertFlags.Set(CertFlags::kAltTBSHashPresent);
+        }
+#endif
     }
     else
     {

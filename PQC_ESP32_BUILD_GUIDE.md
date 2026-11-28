@@ -1,5 +1,11 @@
 # Building & Running Matter lighting-app on ESP32 with PQC-hybrid CASE
 
+> **Current state (supersedes older details below):** the backend is the in-tree OQS-API shim in
+> `third_party/oqs/` over PQClean / mlkem-opt (ML-KEM) and mldsa-native (ML-DSA), with no BoringSSL and no
+> liboqs library. The default level is ML-KEM-512 / ML-DSA-44, selectable via `chip_pqc_kyber_k` = 2/3/4 and
+> `chip_pqc_dilithium_mode` = 2/3/5 (CMake: `MATTERBENCH_PQC_KYBER_K` / `MATTERBENCH_PQC_DILITHIUM_MODE`).
+> See `PQC_CHANGES.md` for the authoritative change list.
+
 This guide covers how to build and flash the Matter `lighting-app` example to
 an ESP32, and commission/control it with `chip-tool`, with the post-quantum
 hybrid CASE handshake from this branch (`pqc-integration`) active on both
@@ -7,15 +13,15 @@ sides.
 
 It's written as a corrected companion to `PQC_NOW_ACTIVE.md` / `PQC_USAGE.md`
 at the repo root — those docs overstate the current state (they claim a
-"real, production-ready" implementation backed by BoringSSL's Dilithium).
+"real, production-ready" implementation backed by BoringSSL's Dilithium; no longer true).
 What's actually true, verified against the code:
 
 ## What the PQC integration actually does
 
 - `src/protocols/secure_channel/CASESession.cpp` (guarded by
-  `#if CHIP_CRYPTO_PQC`) layers **Kyber-768 KEM** and **Dilithium-3
+  `#if CHIP_CRYPTO_PQC`) layers **ML-KEM-512 KEM** and **ML-DSA-44
   signatures** additively onto the classical ECDH/ECDSA CASE handshake
-  (Sigma1/2/3). Both peers advertise Kyber pubkeys and Dilithium
+  (Sigma1/2/3). Both peers advertise ML-KEM pubkeys and ML-DSA
   signatures as new *optional* TLV tags — a non-PQC peer still
   interoperates fine, just without the PQC contribution.
 - The resulting session key mixes in the PQC shared secret:
@@ -27,23 +33,22 @@ What's actually true, verified against the code:
   NOC/DAC certificate verification (`CHIPCryptoPALmbedTLSCert.cpp` is
   untouched) — those remain fully classical.
 - The crypto backend is **not** BoringSSL. `third_party/oqs/BUILD.gn`
-  compiles the real Kyber-768 and Dilithium-3 **pq-crystals reference
-  implementations** from two sibling directories outside this repo:
-  `../../../kyber-reference` and `../../../dilithium-reference` (relative to
-  `third_party/oqs/`, i.e. `/home/j4yj4y/master/kyber-reference` and
-  `/home/j4yj4y/master/dilithium-reference` on this machine). This is **not
+  compiles ML-KEM from PQClean (on ESP32 with the mlkem-opt IND-CPA/Keccak
+  layer) and ML-DSA from mldsa-native, via symlinks into sibling directories
+  outside this repo (`../../../PQClean`, `../../../measure-esp/...`,
+  `../../../liboqs/...` relative to `third_party/oqs/`). This is **not
   self-contained** — a plain clone of connectedhomeip alone will fail to
   build with `chip_crypto_pqc=true` unless those directories are present
-  alongside it. On this machine they already exist, with `KYBER_K=3` /
-  `DILITHIUM_MODE=3` (Kyber-768 / Dilithium-3), matching the sizes hardcoded
-  in `src/crypto/CHIPCryptoPALPQC.h`.
+  alongside it. The level is chosen at build time (default ML-KEM-512 /
+  ML-DSA-44, `MATTERBENCH_PQC_KYBER_K` / `MATTERBENCH_PQC_DILITHIUM_MODE`), and
+  `src/crypto/CHIPCryptoPALPQC.h` picks the matching sizes.
 - `config/esp32/components/chip/CMakeLists.txt` forces
   `chip_crypto_pqc=true` for **every** ESP32 example app. Only
   `examples/lighting-app/esp32/CMakeLists.txt` additionally force-defines
   `-DCHIP_CRYPTO_PQC=1` globally across *all* ESP-IDF components (not just
   the GN-built CHIP lib) and bumps `sdkconfig.defaults` (mbedTLS TLS buffers
   to 16 KB, task stacks to 8 KB) to fit the much larger Sigma messages
-  (Dilithium sig + pubkey alone is ~5 KB). Other ESP32 examples get the GN
+  (ML-DSA sig + pubkey alone is ~3.7 KB at ML-DSA-44, ~5.3 KB at ML-DSA-65). Other ESP32 examples get the GN
   flag forced on without the matching global define/buffer bumps, which
   risks a struct-layout mismatch between the CHIP lib and other components
   that include `CASESession.h` — **use lighting-app**, not another example,
@@ -89,9 +94,8 @@ idf.py build
 ```
 
 PQC is already force-enabled for this target — no extra flags needed. If the
-build can't find the Kyber/Dilithium reference sources, confirm
-`/home/j4yj4y/master/kyber-reference` and
-`/home/j4yj4y/master/dilithium-reference` still exist (see "What the PQC
+build can't find the ML-KEM/ML-DSA sources, confirm the
+`third_party/oqs/` symlinks (`pqclean`, `mlkem-opt`, `mldsa-native`) still resolve (see "What the PQC
 integration actually does" above for why those paths matter).
 
 ## 4. Flash and monitor
@@ -105,14 +109,14 @@ Adjust `/dev/ttyUSB0` to your device's actual serial port. `Ctrl+]` exits the
 monitor.
 
 Watch the serial log for `[PQC]`-tagged lines once commissioning starts
-(e.g. `CASE Sigma1: generating Kyber-768 initiator keypair`) — these confirm
+(e.g. `CASE Sigma1: generating ML-KEM-512 initiator keypair`) — these confirm
 the hybrid handshake is actually running on-device rather than silently
 falling back to classical-only.
 
 ## 5. Build/refresh chip-tool with matching PQC support
 
 Both sides of a CASE handshake need `CHIP_CRYPTO_PQC` enabled to actually
-exercise the Kyber/Dilithium path (it's optional/additive, so a
+exercise the ML-KEM/ML-DSA path (it's optional/additive, so a
 classical-only `chip-tool` would still interoperate — it just wouldn't do
 the PQC exchange). Reuse the existing proven build:
 
@@ -150,11 +154,11 @@ out/pqc_host/chip-tool onoff off 1 1
 
 Cross-check `[PQC]`-tagged log lines on **both** sides:
 
-- **ESP32 serial monitor** (device/responder side): Kyber keypair
-  generation, Kyber decapsulation, Dilithium sign/verify, and the final
-  `"mixed Kyber-768 shared secret into session-key input material"` line.
+- **ESP32 serial monitor** (device/responder side): ML-KEM keypair
+  generation, ML-KEM decapsulation, ML-DSA sign/verify, and the final
+  `"mixed ML-KEM-512 shared secret into session-key input material"` line.
 - **chip-tool stdout** (controller/initiator side): the mirrored
-  Kyber/Dilithium log lines (`ChipLogProgress` output is visible by
+  ML-KEM/ML-DSA log lines (`ChipLogProgress` output is visible by
   default, no extra verbosity flags needed).
 
 These `[PQC]` lines only appear during the CASE handshake — i.e. at the
@@ -171,7 +175,7 @@ BLE/PASE pairing. If they never appear:
 - PASE and certificate/attestation chains (NOC, DAC, PAA) are unaffected —
   fully classical ECDH/ECDSA. Only the CASE operational session gets the
   PQC overlay.
-- The Kyber/Dilithium reference-implementation sources live outside this
+- The ML-KEM/ML-DSA reference-implementation sources live outside this
   repo (sibling directories, not a git submodule) — not reproducible from a
   clean `git clone` of connectedhomeip alone.
 - Non-lighting-app ESP32 examples get `chip_crypto_pqc=true` forced on

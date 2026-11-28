@@ -90,7 +90,7 @@ static_library("secure_channel") {
   cflags = [ "-Wconversion" ]
 
   if (chip_crypto_pqc) {
-    # The PQC Sigma handlers hold Kyber/Dilithium keys and signatures in
+    # The PQC Sigma handlers hold ML-KEM/ML-DSA keys and signatures in
     # automatic storage (HandleSigma1 ~11.7 KB, HandleSigma2 ~11.8 KB), over the
     # -Wstack-usage=8192 budget in build/config/compiler/BUILD.gn. That is safe
     # only because the task running CASE is sized for it: on ESP32 see

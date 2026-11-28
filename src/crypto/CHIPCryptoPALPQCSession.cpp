@@ -31,7 +31,7 @@ CHIP_ERROR CombineHybridSecrets(const uint8_t * ecdhSecret, size_t ecdhSecretLen
     VerifyOrReturnError(ecdhSecretLen == HybridSharedSecret::ECDH_SECRET_SIZE, CHIP_ERROR_INVALID_ARGUMENT);
     VerifyOrReturnError(kyberSecretLen == HybridSharedSecret::KYBER_SECRET_SIZE, CHIP_ERROR_INVALID_ARGUMENT);
 
-    // Concatenate: ECDH secret (32B) + Kyber secret (32B) = 64B total
+    // Concatenate: ECDH secret (32B) + ML-KEM secret (32B) = 64B total
     memcpy(&outHybridSecret.bytes[0], ecdhSecret, HybridSharedSecret::ECDH_SECRET_SIZE);
     memcpy(&outHybridSecret.bytes[HybridSharedSecret::ECDH_SECRET_SIZE], kyberSecret, HybridSharedSecret::KYBER_SECRET_SIZE);
 
@@ -46,7 +46,7 @@ const uint8_t * GetECDHPublicKeyFromHybrid(const HybridPublicKey & hybridKey)
 
 const uint8_t * GetKyberPublicKeyFromHybrid(const HybridPublicKey & hybridKey)
 {
-    // Kyber public key starts after ECDH pubkey
+    // ML-KEM public key starts after ECDH pubkey
     return &hybridKey.bytes[HybridPublicKey::ECDH_PUBKEY_SIZE];
 }
 

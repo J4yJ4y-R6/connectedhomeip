@@ -242,7 +242,7 @@ CHIP_ERROR VerifyAttestationCertificateFormat(const ByteSpan & cert, Attestation
     VerifyOrExit(mbed_cert.CHIP_CRYPTO_PAL_PRIVATE_X509(version) - 1 == 2, error = CHIP_ERROR_INTERNAL);
 
     // Matter cert path currently supports ECDSA-with-SHA256 only.
-    // Return explicit unsupported signature type for PQC signatures (e.g. Dilithium)
+    // Return explicit unsupported signature type for PQC signatures (e.g. ML-DSA)
     // rather than a generic internal error.
     VerifyOrExit(OID_CMP(sOID_SigAlgo_ECDSAWithSHA256, mbed_cert.CHIP_CRYPTO_PAL_PRIVATE_X509(sig_oid)),
                  error = CHIP_ERROR_UNSUPPORTED_SIGNATURE_TYPE);

@@ -17,14 +17,26 @@
 #pragma once
 
 #include <credentials/DeviceAttestationVendorReserved.h>
+#include <crypto/CryptoBuildConfig.h>
 #include <lib/core/CHIPError.h>
 #include <lib/support/Span.h>
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+#include <crypto/CHIPCryptoPALPQC.h>
+#endif
 
 namespace chip {
 namespace Credentials {
 
 // As per specifications section 11.22.5.1. Constant RESP_MAX
 inline constexpr size_t kMaxRspLen = 900;
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+// Hybrid PQC: NOCSRElements additionally carries the device's pending ML-DSA operational public
+// key in vendor_reserved1 (8 B covers the TLV element header). Spec deviation; see NOC alt-sig.
+inline constexpr size_t kMaxNOCSRElementsLength = kMaxRspLen + Crypto::kDilithium_PublicKey_Length + 8;
+#else
+inline constexpr size_t kMaxNOCSRElementsLength = kMaxRspLen;
+#endif
 
 // CSRNonce and AttestationNonce need to be this size
 inline constexpr size_t kExpectedAttestationNonceSize = 32;

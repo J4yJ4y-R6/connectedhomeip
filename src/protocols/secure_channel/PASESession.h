@@ -238,11 +238,11 @@ private:
     uint8_t * mSalt          = nullptr;
 
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC: initiator ships a Kyber-768 pubkey in PBKDFParamRequest, responder answers with the
+    // Hybrid PQC: initiator ships an ML-KEM pubkey in PBKDFParamRequest, responder answers with the
     // ciphertext in PBKDFParamResponse. Both messages feed mCommissioningHash, so SPAKE2+ key confirmation
-    // authenticates them. The Kyber secret is used as HKDF salt in DeriveSecureSession.
-    // Heap-allocated per handshake: PASESession is embedded in the static Server, and ~4.8 KB of Kyber
-    // state in .bss overflows ESP32 DRAM.
+    // authenticates them. The ML-KEM shared secret is used as HKDF salt in DeriveSecureSession.
+    // Heap-allocated per handshake: PASESession is embedded in the static Server, and the ML-KEM keypair
+    // + ciphertext + secret (~3.2 KB at ML-KEM-512, ~4.8 KB at ML-KEM-768) in .bss overflows ESP32 DRAM.
     struct KyberState
     {
         Crypto::KyberKeypair keypair;

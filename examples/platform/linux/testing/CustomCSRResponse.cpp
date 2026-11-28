@@ -28,7 +28,9 @@ using namespace chip;
 using namespace chip::app;
 using namespace chip::app::Clusters::OperationalCredentials::Commands;
 
-constexpr size_t kMaxResponseLength = 900;
+// RESP_MAX (900) classically; larger under hybrid PQC, whose NOCSRElements also carry the
+// device's ML-DSA public key in vendor_reserved1.
+constexpr size_t kMaxResponseLength = Credentials::kMaxNOCSRElementsLength;
 constexpr size_t kCSRNonceLength    = 32;
 
 namespace {

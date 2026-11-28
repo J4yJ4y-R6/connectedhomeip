@@ -65,6 +65,7 @@ int OQS_KEM_decaps(const OQS_KEM *kem, uint8_t *shared_secret, const uint8_t *ci
 
 /* ===== ML-DSA (mldsa-native) ===== */
 int DILITHIUM_FN(keypair)(uint8_t *pk, uint8_t *sk);
+int DILITHIUM_FN(keypair_internal)(uint8_t *pk, uint8_t *sk, const uint8_t *seed);
 int DILITHIUM_FN(signature)(uint8_t *sig, size_t *siglen,
                             const uint8_t *m, size_t mlen,
                             const uint8_t *ctx, size_t ctxlen,
@@ -104,6 +105,16 @@ int OQS_SIG_keypair(const OQS_SIG *sig, uint8_t *public_key, uint8_t *secret_key
         sig->length_secret_key != DILITHIUM_PRIVATE_KEY_BYTES)
         return -1;
     return DILITHIUM_FN(keypair)(public_key, secret_key);
+}
+
+/* Deterministic keygen from a 32-byte seed (FIPS 204 ML-DSA.KeyGen_internal), so long-lived
+ * (NOC/RCAC) keys can be persisted as just the seed. */
+int OQS_SIG_keypair_from_seed(const OQS_SIG *sig, uint8_t *public_key, uint8_t *secret_key, const uint8_t *seed)
+{
+    if (!sig || !seed || sig->length_public_key != DILITHIUM_PUBLIC_KEY_BYTES ||
+        sig->length_secret_key != DILITHIUM_PRIVATE_KEY_BYTES)
+        return -1;
+    return DILITHIUM_FN(keypair_internal)(public_key, secret_key, seed);
 }
 
 int OQS_SIG_sign(const OQS_SIG *sig, uint8_t *signature, size_t *signature_len,

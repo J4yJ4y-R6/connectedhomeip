@@ -1463,6 +1463,44 @@ TEST_F(TestChipCryptoPAL, TestDilithium_SignVerify)
 #endif
 }
 
+TEST_F(TestChipCryptoPAL, TestDilithium_SeedKeygen)
+{
+    HeapChecker heapChecker;
+#if CHIP_CRYPTO_PQC
+    uint8_t seed[kDilithium_Seed_Length];
+    for (size_t i = 0; i < sizeof(seed); i++)
+        seed[i] = static_cast<uint8_t>(i);
+    const uint8_t message[] = { 'N', 'O', 'C' };
+
+    // Same seed -> same pubkey; a sig from one instance verifies via VerifyRaw against the other's key.
+    DilithiumKeypair a, b;
+    ASSERT_EQ(a.InitializeFromSeed(seed, sizeof(seed)), CHIP_NO_ERROR);
+    ASSERT_EQ(b.InitializeFromSeed(seed, sizeof(seed)), CHIP_NO_ERROR);
+    DilithiumPublicKey pa, pb;
+    ASSERT_EQ(a.Pubkey(pa), CHIP_NO_ERROR);
+    ASSERT_EQ(b.Pubkey(pb), CHIP_NO_ERROR);
+    EXPECT_EQ(memcmp(pa.ConstBytes(), pb.ConstBytes(), pa.Length()), 0);
+
+    DilithiumSignature sig;
+    ASSERT_EQ(a.Sign(message, sizeof(message), sig), CHIP_NO_ERROR);
+    EXPECT_EQ(DilithiumKeypair::VerifyRaw(pb.ConstBytes(), pb.Length(), message, sizeof(message), sig.ConstBytes(), sig.Length()),
+              CHIP_NO_ERROR);
+
+    // Different seed -> different key -> verify fails.
+    seed[0] ^= 1;
+    DilithiumKeypair c;
+    ASSERT_EQ(c.InitializeFromSeed(seed, sizeof(seed)), CHIP_NO_ERROR);
+    DilithiumPublicKey pc;
+    ASSERT_EQ(c.Pubkey(pc), CHIP_NO_ERROR);
+    EXPECT_EQ(DilithiumKeypair::VerifyRaw(pc.ConstBytes(), pc.Length(), message, sizeof(message), sig.ConstBytes(), sig.Length()),
+              CHIP_ERROR_INVALID_SIGNATURE);
+
+    EXPECT_EQ(a.InitializeFromSeed(seed, sizeof(seed) - 1), CHIP_ERROR_INVALID_ARGUMENT);
+#else
+    GTEST_SKIP() << "Skipping test: CHIP_CRYPTO_PQC not enabled";
+#endif
+}
+
 TEST_F(TestChipCryptoPAL, TestKyber_EncapsulateDecapsulate)
 {
     HeapChecker heapChecker;

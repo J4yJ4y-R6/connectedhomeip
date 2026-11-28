@@ -1,8 +1,8 @@
 /*
  *    Copyright (c) 2026
- *    Minimal PQC stubs for Kyber / Dilithium integration.
- *    This file provides scaffolding only; real implementations must be
- *    provided by linking against a PQC library (liboqs or vendor code).
+ *    ML-KEM / ML-DSA wrappers for the hybrid PQC handshake (PASE/CASE).
+ *    Backed by the OQS-API shim in third_party/oqs (PQClean / mlkem-opt ML-KEM,
+ *    mldsa-native ML-DSA); without HAVE_OQS every call returns UNSUPPORTED.
  */
 
 #pragma once
@@ -60,6 +60,8 @@ inline constexpr size_t kDilithium_Signature_Length  = 4627;
 #else
 #error "CHIP_PQC_DILITHIUM_MODE must be 2, 3 or 5"
 #endif
+
+inline constexpr size_t kDilithium_Seed_Length = 32; // FIPS 204 xi
 
 using KyberSharedSecret = SensitiveDataBuffer<kKyber_SharedSecret_Length>;
 using DilithiumSignature = SensitiveDataBuffer<kDilithium_Signature_Length>;
@@ -122,9 +124,14 @@ public:
     ~DilithiumKeypair() { Clear(); }
 
     CHIP_ERROR Initialize();
+    // Deterministic keygen; persist only the 32-byte seed for long-lived (NOC/RCAC) keys.
+    CHIP_ERROR InitializeFromSeed(const uint8_t * seed, size_t seed_len);
     CHIP_ERROR Sign(const uint8_t * msg, size_t msg_len, DilithiumSignature & out_sig) const;
     CHIP_ERROR Verify(const DilithiumPublicKey & pub, const uint8_t * msg, size_t msg_len,
                       const DilithiumSignature & sig) const;
+    // Span-based verify for callers holding the key/sig inside a cert buffer (no 1.3 KB copies).
+    static CHIP_ERROR VerifyRaw(const uint8_t * pub, size_t pub_len, const uint8_t * msg, size_t msg_len, const uint8_t * sig,
+                                size_t sig_len);
     CHIP_ERROR Pubkey(DilithiumPublicKey & out_pub) const;
     void Clear();
 

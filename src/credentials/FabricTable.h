@@ -209,6 +209,9 @@ private:
         mOperationalKey                   = nullptr;
         mHasExternallyOwnedOperationalKey = false;
         mShouldAdvertiseIdentity          = true;
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+        mOperationalAltKey = nullptr;
+#endif
 
         mFabricIndex = kUndefinedFabricIndex;
         mNodeId      = kUndefinedNodeId;
@@ -249,6 +252,12 @@ private:
     // so has to be at a 0 mod 4 byte location.
 
     mutable Crypto::P256Keypair * mOperationalKey = nullptr;
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Hybrid PQC, controller path only (like an externally owned mOperationalKey): non-owning.
+    // Devices keep their ML-DSA key in the OperationalKeystore instead.
+    const Crypto::DilithiumKeypair * mOperationalAltKey = nullptr;
+#endif
 
     CHIP_ERROR CommitToStorage(PersistentStorageDelegate * storage) const;
     CHIP_ERROR LoadFromStorage(PersistentStorageDelegate * storage, FabricIndex newFabricIndex, const ByteSpan & rcac,
@@ -724,6 +733,24 @@ public:
      */
     CHIP_ERROR SignWithOpKeypair(FabricIndex fabricIndex, ByteSpan message, Crypto::P256ECDSASignature & outSignature) const;
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    /**
+     * @brief ML-DSA counterpart of SignWithOpKeypair: signs with the fabric's operational alt key
+     *        (the one certified by the hybrid NOC). Returns CHIP_ERROR_KEY_NOT_FOUND for a
+     *        classical-only fabric.
+     */
+    CHIP_ERROR SignWithOpAltKeypair(FabricIndex fabricIndex, ByteSpan message, Crypto::DilithiumSignature & outSignature) const;
+
+    /**
+     * @brief Controller path: attach an externally owned ML-DSA operational key to a fabric
+     *        (mirrors an externally owned P-256 operational key). Must outlive the fabric entry.
+     */
+    CHIP_ERROR SetExternallyOwnedOperationalAltKeypair(FabricIndex fabricIndex, const Crypto::DilithiumKeypair * keypair);
+
+    /** Public half of the pending ML-DSA operational key (after AllocatePendingOperationalKey). */
+    CHIP_ERROR GetPendingOperationalAltPublicKey(Crypto::DilithiumPublicKey & outPublicKey) const;
+#endif
+
     /**
      * @brief Create an ephemeral keypair for use in session establishment.
      *
@@ -1008,14 +1035,18 @@ public:
     void RevertPendingOpCertsExceptRoot();
 
     // Verifies credentials, using the root certificate of the provided fabric index.
+    // outNocAltPublicKey (PQC): set to the NOC's ML-DSA key (a span into `noc`) only if the root is
+    // hybrid, i.e. the key is certified by an ML-DSA chain; left empty for a classical fabric.
     CHIP_ERROR VerifyCredentials(FabricIndex fabricIndex, ByteSpan noc, ByteSpan icac, Credentials::ValidationContext & context,
                                  CompressedFabricId & outCompressedFabricId, FabricId & outFabricId, NodeId & outNodeId,
-                                 Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey = nullptr) const;
+                                 Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey = nullptr,
+                                 ByteSpan * outNocAltPublicKey = nullptr) const;
 
     // Verifies credentials, using the provided root certificate.
     static CHIP_ERROR VerifyCredentials(ByteSpan noc, ByteSpan icac, ByteSpan rcac, Credentials::ValidationContext & context,
                                         CompressedFabricId & outCompressedFabricId, FabricId & outFabricId, NodeId & outNodeId,
-                                        Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey = nullptr);
+                                        Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey = nullptr,
+                                        ByteSpan * outNocAltPublicKey = nullptr);
     /**
      * @brief Enables FabricInfo instances to collide and reference the same logical fabric (i.e Root Public Key + FabricId).
      *

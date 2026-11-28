@@ -45,8 +45,9 @@ namespace chip {
 
 namespace detail {
 // Figure out the max size of a packet we can allocate, including all headers.
-// With CHIP_CRYPTO_PQC the CASE Sigma1 message carries an extra 1184-byte Kyber-768 public
-// key, and Sigma2 carries an extra 1088-byte Kyber ciphertext. Those push the message past
+// With CHIP_CRYPTO_PQC the CASE Sigma1 message carries an extra ML-KEM public key and Sigma2
+// an extra ML-KEM ciphertext (800 B / 768 B at the default ML-KEM-512, up to 1568 B each at
+// ML-KEM-1024). Those push the message past
 // the IPv6 minimum MTU of 1280 bytes, so on PQC builds we widen the per-spec ceiling. IPv6
 // fragmentation handles the on-wire delivery (or rely on loopback/jumbo-frame MTUs for
 // local tests). This change is local to PQC builds.

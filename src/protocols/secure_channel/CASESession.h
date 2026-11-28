@@ -222,7 +222,7 @@ protected:
         const ReliableMessageProtocolConfig * initiatorMrpConfig = nullptr;
         uint8_t initiatorResume1MICBuffer[Crypto::CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES];
 #if CHIP_CRYPTO_PQC
-        // Hybrid PQC: Kyber-768 initiator public key, encoded after the classical fields.
+        // Hybrid PQC: ML-KEM initiator public key, encoded after the classical fields.
         const Crypto::KyberPublicKey * initiatorKyberPubKey = nullptr;
 #endif
     };
@@ -253,7 +253,7 @@ protected:
         size_t encrypted2Length = 0;
         const ReliableMessageProtocolConfig * responderMrpConfig;
 #if CHIP_CRYPTO_PQC
-        // Hybrid PQC: Kyber-768 ciphertext produced by encapsulating to the initiator's Kyber pubkey.
+        // Hybrid PQC: ML-KEM ciphertext produced by encapsulating to the initiator's ML-KEM pubkey.
         const uint8_t * kyberCiphertext = nullptr;
         size_t kyberCiphertextLen       = 0;
 #endif
@@ -290,7 +290,7 @@ protected:
         ByteSpan resumptionId;
         Crypto::P256ECDSASignature tbsData2Signature;
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-        Crypto::DilithiumPublicKey dilithiumPubKey;
+        // Verified against the ML-DSA key certified in responderNOC.
         Crypto::DilithiumSignature dilithiumSignature;
         bool dilithiumPresent = false;
 #endif
@@ -339,10 +339,10 @@ protected:
 
         Crypto::P256ECDSASignature tbsData3Signature;
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-        // Hybrid PQC: ephemeral Dilithium-3 keypair produced in SendSigma3b and serialized into TBE3
-        // so the responder can verify alongside ECDSA.
-        Crypto::DilithiumPublicKey dilithiumPubKey;
+        // Hybrid PQC: SendSigma3b's signature with the NOC-certified ML-DSA operational key
+        // (absent on a classical-only fabric).
         Crypto::DilithiumSignature dilithiumSignature;
+        bool dilithiumReady = false;
 #endif
     };
 
@@ -361,7 +361,7 @@ protected:
 
         Crypto::P256ECDSASignature tbsData3Signature;
 #if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
-        Crypto::DilithiumPublicKey dilithiumPubKey;
+        // Verified against the ML-DSA key certified in initiatorNOC.
         Crypto::DilithiumSignature dilithiumSignature;
         bool dilithiumPresent = false;
 #endif
@@ -552,9 +552,9 @@ private:
     CHIP_ERROR DeriveSigmaKey(const ByteSpan & salt, const ByteSpan & info, AutoReleaseSessionKey & key) const;
 
 #if CHIP_CRYPTO_PQC
-    // Replace mSharedSecret with SHA-256(ECDH_secret || Kyber_secret) so that all subsequent
+    // Replace mSharedSecret with SHA-256(ECDH_secret || ML-KEM_secret) so that all subsequent
     // session-key derivations are bound to the post-quantum exchange. Called once per handshake
-    // after both ECDH and Kyber shared secrets are available on the local side.
+    // after both ECDH and ML-KEM shared secrets are available on the local side.
     CHIP_ERROR MixKyberSharedSecretIntoMainSecret();
 #endif
     CHIP_ERROR ConstructSaltSigma2(const ByteSpan & rand, const Crypto::P256PublicKey & pubkey, const ByteSpan & ipk,
@@ -609,8 +609,8 @@ private:
     Crypto::P256Keypair * mEphemeralKey = nullptr;
     Crypto::P256ECDHDerivedSecret mSharedSecret;
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC state. Initiator owns Kyber keypair and stores ciphertext after decapsulation.
-    // Responder stores the peer's Kyber public key after parsing Sigma1, encapsulates into mKyberCiphertext.
+    // Hybrid PQC state. Initiator owns ML-KEM keypair and stores ciphertext after decapsulation.
+    // Responder stores the peer's ML-KEM public key after parsing Sigma1, encapsulates into mKyberCiphertext.
     Crypto::KyberKeypair mKyberKeypair;
     Crypto::KyberPublicKey mKyberLocalPubKey;
     Crypto::KyberPublicKey mKyberRemotePubKey;

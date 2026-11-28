@@ -1,8 +1,14 @@
 # PQC Integration Complete: Running Matter with Post-Quantum Crypto
 
+> **Current state (supersedes older details below):** the backend is the in-tree OQS-API shim in
+> `third_party/oqs/` over PQClean / mlkem-opt (ML-KEM) and mldsa-native (ML-DSA), with no BoringSSL and no
+> liboqs library. The default level is ML-KEM-512 / ML-DSA-44, selectable via `chip_pqc_kyber_k` = 2/3/4 and
+> `chip_pqc_dilithium_mode` = 2/3/5 (CMake: `MATTERBENCH_PQC_KYBER_K` / `MATTERBENCH_PQC_DILITHIUM_MODE`).
+> See `PQC_CHANGES.md` for the authoritative change list.
+
 ## What's Now Active
 
-Your Matter stack **now includes real Kyber-768 and Dilithium-3** as the default cryptographic engine when compiled with:
+Your Matter stack **now includes real ML-KEM-512 and ML-DSA-44** as the default cryptographic engine when compiled with:
 
 ```bash
 chip_crypto_pqc=true chip_external_pqc=false
@@ -30,21 +36,21 @@ ninja -C out/pqc_host chip-tool
 
 ## What's Included
 
-### ✅ Real Kyber-768 Implementation
-- **Source**: Reference implementation from kyber-reference/ directory
-- **Location**: Compiled from `kyber-reference/ref/*.c`
+### ✅ Real ML-KEM-512 Implementation
+- **Source**: PQClean ML-KEM (mlkem-opt IND-CPA/Keccak layer on ESP32)
+- **Location**: `third_party/oqs/pqclean/crypto_kem/ml-kem-*/clean`, `third_party/oqs/mlkem-opt/`
 - **Used for**: Ephemeral key agreement in CASE protocol (alongside ECDH)
 - **Benefits**: Post-quantum secure key establishment
 
-### ✅ Real Dilithium-3 Implementation  
-- **Source**: BoringSSL's Dilithium implementation
-- **Location**: `third_party/boringssl/repo/src/crypto/dilithium/`
+### ✅ Real ML-DSA-44 Implementation  
+- **Source**: mldsa-native (liboqs' vendored copy), REDUCE_RAM on ESP32
+- **Location**: `third_party/oqs/mldsa-native/`
 - **Used for**: Device signatures, attestation, NOC signing
 - **Benefits**: Post-quantum resistant to forgery
 
 ### ✅ Hybrid Protocol Support
-- **Mode**: ECDH + Kyber combined (both used, not replacement)
-- **Session key**: 64 bytes = ECDH secret (32B) || Kyber secret (32B)
+- **Mode**: ECDH + ML-KEM combined (both used, not replacement)
+- **Session key**: 64 bytes = ECDH secret (32B) || ML-KEM secret (32B)
 - **Compatibility**: Works with non-PQC Matter devices (falls back to ECDH alone)
 - **Security**: Quantum-resistant even if ECDH breaks
 
@@ -52,14 +58,14 @@ ninja -C out/pqc_host chip-tool
 
 The PQC layer exposes these functions (automatically called by CASE protocol):
 
-### Kyber Key Agreement
+### ML-KEM Key Agreement
 ```cpp
 // Generate ephemeral keypair
 KyberKeypair kyber;
 kyber.Initialize();
 
 // Encapsulate (responder side)
-uint8_t ciphertext[1088];
+uint8_t ciphertext[kKyber_Ciphertext_Length];
 uint8_t shared_secret[32];
 kyber.Encapsulate(initiator_pubkey, ciphertext, sizeof(ciphertext), shared_secret);
 
@@ -68,7 +74,7 @@ uint8_t shared_secret[32];
 kyber.Decapsulate(ciphertext, sizeof(ciphertext), shared_secret);
 ```
 
-### Dilithium Signatures
+### ML-DSA Signatures
 ```cpp
 // Generate keypair
 DilithiumKeypair dil;
@@ -86,7 +92,7 @@ verifier.Verify(pubkey, message, sizeof(message), sig);
 
 ### Session Key Combination
 ```cpp
-// Hybrid secret: 64 bytes = ECDH || Kyber
+// Hybrid secret: 64 bytes = ECDH || ML-KEM
 HybridSharedSecret hybrid;
 CombineHybridSecrets(ecdh_secret, 32, kyber_secret, 32, hybrid);
 // hybrid.bytes now contains 64-byte combined secret
@@ -95,15 +101,15 @@ CombineHybridSecrets(ecdh_secret, 32, kyber_secret, 32, hybrid);
 ## Files Added
 
 ### Crypto PAL Layer
-- `src/crypto/CHIPCryptoPALPQC.h` — Public Kyber/Dilithium interface
-- `src/crypto/CHIPCryptoPALPQC.cpp` — Implementation using liboqs wrapper
+- `src/crypto/CHIPCryptoPALPQC.h` — Public ML-KEM/ML-DSA interface
+- `src/crypto/CHIPCryptoPALPQC.cpp` — Implementation using the OQS-API shim
 - `src/crypto/CHIPCryptoPALPQCSession.h` — Session-level PQC integration
 - `src/crypto/CHIPCryptoPALPQCSession.cpp` — Hybrid secret combination
 
 ### Vendored Implementations  
-- `third_party/oqs/BUILD.gn` — Builds Kyber ref + BoringSSL Dilithium
+- `third_party/oqs/BUILD.gn` — Builds PQClean ML-KEM + mldsa-native ML-DSA
 - `third_party/oqs/include/oqs/oqs.h` — OQS API wrapper header
-- `third_party/oqs/stub/oqs_stub.c` — Real implementations (Kyber + Dilithium)
+- `third_party/oqs/stub/oqs_stub.c` — Real implementations (ML-KEM + ML-DSA)
 
 ### Configuration & Documentation
 - `src/crypto/crypto.gni` — Build flags: `chip_crypto_pqc`, `chip_external_pqc`
@@ -113,24 +119,24 @@ CombineHybridSecrets(ecdh_secret, 32, kyber_secret, 32, hybrid);
 ## Performance Impact
 
 ### Compilation
-- Build time: +5-10 seconds (compiling Kyber ref + BoringSSL)
-- Binary size: +~3-5MB for Dilithium code in libChipCrypto.a
+- Build time: +5-10 seconds (compiling PQClean ML-KEM + mldsa-native)
+- Binary size: +~3-5MB for ML-DSA code in libChipCrypto.a
 
 ### Runtime (on x64 host)
-- Session setup: +5-15ms (Kyber encaps/decaps)
+- Session setup: +5-15ms (ML-KEM encaps/decaps)
 - Signature generation: +5-10ms per NOC
 - Signature verification: +2-5ms per cert
-- Network bandwidth: +1KB per session (Kyber ciphertext)
+- Network bandwidth: +1KB per session (ML-KEM ciphertext)
 
 ## Verification
 
 Check that PQC is really being used:
 
 ```bash
-# Find Kyber symbols
-nm ./out/pqc_host/libChipCrypto.a | grep pqcrystals_kyber768
+# Find ML-KEM symbols
+nm ./out/pqc_host/libChipCrypto.a | grep -i mlkem
 
-# Find Dilithium symbols  
+# Find ML-DSA symbols  
 nm ./out/pqc_host/libChipCrypto.a | grep DILITHIUM
 
 # Expected output: Many symbol definitions showing real implementations
@@ -143,20 +149,20 @@ nm ./out/pqc_host/libChipCrypto.a | grep DILITHIUM
 - Certificate validation for non-operational certs
 - Some protocol states still use ECDSA
 
-This is future work. For now, operational credentials (NOC) can use Dilithium, but Matter infrastructure certificates still use ECDSA.
+This is future work. For now, operational credentials (NOC) can use ML-DSA, but Matter infrastructure certificates still use ECDSA.
 
 ## Next Steps
 
 1. **Run the server** — Follow commands in PQC_USAGE.md
 2. **Test commissioning** — Commission a non-PQC device to verify fallback
-3. **Monitor logs** — Watch for Kyber/Dilithium operations
+3. **Monitor logs** — Watch for ML-KEM/ML-DSA operations
 4. **Performance test** — Use measure/ directory for benchmarking
-5. **Expand protocol** — Enable Dilithium for full X.509 chain
+5. **Expand protocol** — Enable ML-DSA for full X.509 chain
 
 ## Compilation Status
 
 ✅ **Host (Linux x64)**: Compiles and links successfully
-- libChipCrypto.a: Includes real Kyber + Dilithium
+- libChipCrypto.a: Includes real ML-KEM + ML-DSA
 - chip-tool: Ready to run
 
 🟡 **ESP32**: Not yet tested (requires ESP-IDF setup)
@@ -179,4 +185,4 @@ This gives you the original Matter protocol for compatibility testing.
 
 ---
 
-**The system is now ready to use post-quantum cryptography. All Kyber and Dilithium code is real, not stubs. Start with `PQC_USAGE.md` for running the server.**
+**The system is now ready to use post-quantum cryptography. All ML-KEM and ML-DSA code is real, not stubs. Start with `PQC_USAGE.md` for running the server.**

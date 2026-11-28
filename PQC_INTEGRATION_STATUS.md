@@ -1,10 +1,16 @@
 # Matter PQC Integration: Complete Status & Architecture
 
+> **Current state (supersedes older details below):** the backend is the in-tree OQS-API shim in
+> `third_party/oqs/` over PQClean / mlkem-opt (ML-KEM) and mldsa-native (ML-DSA), with no BoringSSL and no
+> liboqs library. The default level is ML-KEM-512 / ML-DSA-44, selectable via `chip_pqc_kyber_k` = 2/3/4 and
+> `chip_pqc_dilithium_mode` = 2/3/5 (CMake: `MATTERBENCH_PQC_KYBER_K` / `MATTERBENCH_PQC_DILITHIUM_MODE`).
+> See `PQC_CHANGES.md` for the authoritative change list.
+
 **Status**: ✅ Host compilation successful | 🟡 ESP32 build pending (requires system ESP-IDF setup)
 
 ## Integration Summary
 
-Kyber-768 (KEM) and Dilithium-3 (signature) have been integrated into Matter's cryptographic PAL using liboqs. This document describes what has been built, how to use it, and what remains for production deployment.
+ML-KEM-512 (KEM) and ML-DSA-44 (signature) have been integrated into Matter's cryptographic PAL through an OQS-API (liboqs-shaped) shim. This document describes what has been built, how to use it, and what remains for production deployment.
 
 ---
 
@@ -15,7 +21,7 @@ Kyber-768 (KEM) and Dilithium-3 (signature) have been integrated into Matter's c
 **File**: `src/crypto/CHIPCryptoPALPQC.h` (public header)
 
 ```cpp
-// Kyber key establishment (replaces ECDH)
+// ML-KEM key establishment (replaces ECDH)
 class KyberKeypair {
   CHIP_ERROR Initialize();                                  // Generate keypair
   CHIP_ERROR Encapsulate(const KyberPublicKey&, uint8_t*, 
@@ -23,11 +29,11 @@ class KyberKeypair {
   CHIP_ERROR Decapsulate(const uint8_t*, size_t, 
                          KyberSharedSecret&) const;         // Recover shared secret from ciphertext
 private:
-  SensitiveDataBuffer<1184> mPublic;   // Kyber-768 public key
-  SensitiveDataBuffer<2400> mPrivate;  // Kyber-768 secret key
+  SensitiveDataBuffer<kKyber_PublicKey_Length> mPublic;   // ML-KEM public key (800 B at ML-KEM-512)
+  SensitiveDataBuffer<kKyber_PrivateKey_Length> mPrivate; // ML-KEM secret key (1632 B at ML-KEM-512)
 };
 
-// Dilithium digital signatures (replaces ECDSA)
+// ML-DSA digital signatures (replaces ECDSA)
 class DilithiumKeypair {
   CHIP_ERROR Initialize();                             // Generate keypair
   CHIP_ERROR Sign(const uint8_t*, size_t, 
@@ -35,14 +41,14 @@ class DilithiumKeypair {
   CHIP_ERROR Verify(const DilithiumPublicKey&, const uint8_t*, 
                     size_t, const DilithiumSignature&); // Verify signature
 private:
-  SensitiveDataBuffer<1472> mPublic;   // Dilithium-3 public key
-  SensitiveDataBuffer<4000> mPrivate;  // Dilithium-3 secret key
+  SensitiveDataBuffer<kDilithium_PublicKey_Length> mPublic;   // ML-DSA public key (1312 B at ML-DSA-44)
+  SensitiveDataBuffer<kDilithium_PrivateKey_Length> mPrivate; // ML-DSA secret key (2560 B at ML-DSA-44)
 };
 ```
 
 **Size Constants** (NIST Level 3):
-- Kyber-768: 1184B pubkey, 2400B privkey, 1088B ciphertext, 32B shared secret
-- Dilithium-3: 1472B pubkey, 4000B privkey, 3293B signature
+- ML-KEM-512 (default): 800B pubkey, 1632B privkey, 768B ciphertext, 32B shared secret
+- ML-DSA-44 (default): 1312B pubkey, 2560B privkey, 2420B signature
 
 ### 2. liboqs Integration (Implementation)
 
@@ -144,7 +150,7 @@ Added explicit error codes for non-ECDSA algorithms (~line 262-268):
 
 ```cpp
 if (MBEDTLS_PK_ECKEY != mbedtls_pk_get_type(&cert->pk)) {
-  // Return specific error for non-ECDSA (e.g., Dilithium)
+  // Return specific error for non-ECDSA (e.g., ML-DSA)
   return CHIP_ERROR_UNSUPPORTED_SIGNATURE_TYPE;
 }
 
@@ -213,22 +219,22 @@ The PQC code is **platform-agnostic** and will compile on ESP32 once IDF_PATH is
 ### Phase 2: X.509 & CSR Support (NICE-TO-HAVE)
 
 **Current State**: Certificate parsing rejects non-ECDSA with `CHIP_ERROR_UNSUPPORTED_SIGNATURE_TYPE`  
-**Task**: Full Dilithium certificate generation and verification
+**Task**: Full ML-DSA certificate generation and verification
 
 **Scope**:
-- Add Dilithium OIDs to mbedTLS / certificate ASN.1 parser
-- Implement CSR generation with Dilithium signatures
-- Extend certificate validation to parse/verify Dilithium signatures (~3300 bytes)
+- Add ML-DSA OIDs to mbedTLS / certificate ASN.1 parser
+- Implement CSR generation with ML-DSA signatures
+- Extend certificate validation to parse/verify ML-DSA signatures (2420 B at ML-DSA-44)
 - Update Matter attestation protocols to support PQC credentials
 
-**Why Complex**: Matter currently assumes ~64-byte ECDSA signatures. Dilithium requires 51x larger buffers and different ASN.1 encoding.
+**Why Complex**: Matter currently assumes ~64-byte ECDSA signatures. ML-DSA requires 51x larger buffers and different ASN.1 encoding.
 
 ### Phase 3: Performance & Security Validation (OPTIONAL)
 
-- Benchmark Kyber encaps/decaps and Dilithium sign/verify on ESP32
+- Benchmark ML-KEM encaps/decaps and ML-DSA sign/verify on ESP32
 - Validate side-channel resistance (SensitiveDataBuffer usage)
 - Conformance testing against NIST test vectors (via liboqs)
-- Hybrid mode testing (P-256 + Kyber key establishment)
+- Hybrid mode testing (P-256 + ML-KEM key establishment)
 
 ---
 
@@ -275,7 +281,7 @@ Matter Crypto PAL
 ├── Existing (ECDH, ECDSA)
 │   └── mbedTLS backend
 └── NEW: PQC Alternative
-    ├── CHIPCryptoPALPQC.h/cpp (Kyber + Dilithium)
+    ├── CHIPCryptoPALPQC.h/cpp (ML-KEM + ML-DSA)
     └── liboqs backend via third_party/oqs
         ├── Build with chip_crypto_pqc=true
         ├── Use vendor (chip_external_pqc=false) or system (true)
@@ -290,16 +296,16 @@ All post-quantum algorithms use **SensitiveDataBuffer** for secure memory (clear
 
 1. **Stub is non-functional** — All OQS functions return -1, causing crypto operations to fail
 2. **ESP32 requires full ESP-IDF setup** — Buildable but needs system dependencies
-3. **CSR/X.509 Dilithium support incomplete** — Only basic error codes in place
-4. **No hybrid mode** — Can use Kyber OR ECDH, not both simultaneously (design decision)
-5. **Algorithm choices hardcoded** — Kyber-768 and Dilithium-3 only (could extend to other NIST levels)
+3. **CSR/X.509 ML-DSA support incomplete** — Only basic error codes in place
+4. **No hybrid mode** — Can use ML-KEM OR ECDH, not both simultaneously (design decision)
+5. **Algorithm choices hardcoded** — now selectable at build time: ML-KEM-512/768/1024 and ML-DSA-44/65/87
 
 ---
 
 ## References
 
 - **liboqs**: https://github.com/open-quantum-safe/liboqs
-- **Kyber Spec**: https://pq-crystals.org/kyber/
-- **Dilithium Spec**: https://pq-crystals.org/dilithium/
+- **ML-KEM Spec (FIPS 203)**: https://csrc.nist.gov/pubs/fips/203/final
+- **ML-DSA Spec (FIPS 204)**: https://csrc.nist.gov/pubs/fips/204/final
 - **NIST PQC Standardization**: https://csrc.nist.gov/projects/post-quantum-cryptography/
 

@@ -1,7 +1,13 @@
-PQC (Kyber / Dilithium) integration notes
+PQC (ML-KEM / ML-DSA) integration notes
 =======================================
 
-This directory contains small stub scaffolding to enable adding a PQC backend (Kyber for KEM, Dilithium for signatures).
+> **Current state (supersedes older details below):** the backend is the in-tree OQS-API shim in
+> `third_party/oqs/` over PQClean / mlkem-opt (ML-KEM) and mldsa-native (ML-DSA), with no BoringSSL and no
+> liboqs library. The default level is ML-KEM-512 / ML-DSA-44, selectable via `chip_pqc_kyber_k` = 2/3/4 and
+> `chip_pqc_dilithium_mode` = 2/3/5 (CMake: `MATTERBENCH_PQC_KYBER_K` / `MATTERBENCH_PQC_DILITHIUM_MODE`).
+> See `PQC_CHANGES.md` for the authoritative change list.
+
+This directory contains small stub scaffolding to enable adding a PQC backend (ML-KEM for KEM, ML-DSA for signatures).
 
 How to provide a real implementation
 

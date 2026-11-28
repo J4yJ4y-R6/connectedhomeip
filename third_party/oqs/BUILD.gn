@@ -11,9 +11,9 @@ import("//build_overrides/chip.gni")
 import("${chip_root}/src/crypto/crypto.gni")
 
 # PQClean keeps polynomial matrices in automatic storage, so frames exceed
-# Matter's -Wstack-usage=8192 budget (ML-DSA sign() tens of KB). ML-DSA runs on
-# a dedicated deep-stack task (see CHIPCryptoPALPQC.cpp); ML-KEM runs on the
-# CHIP task with CONFIG_CHIP_TASK_STACK_SIZE raised to match.
+# Matter's -Wstack-usage=8192 budget (ML-DSA sign() tens of KB). Both ML-DSA
+# (inline by default, optional deep-stack task, see CHIPCryptoPALPQC.cpp) and
+# ML-KEM run on the CHIP task with CONFIG_CHIP_TASK_STACK_SIZE raised to match.
 config("oqs_reference_stack_config") {
   cflags = [ "-Wno-error=stack-usage=" ]
 }

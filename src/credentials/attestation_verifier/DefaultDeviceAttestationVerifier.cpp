@@ -771,7 +771,8 @@ CHIP_ERROR DefaultDACVerifier::VerifyNodeOperationalCSRInformation(const ByteSpa
                             !attestationSignatureBuffer.empty() && !csrNonce.empty(),
                         CHIP_ERROR_INVALID_ARGUMENT);
 
-    VerifyOrReturnError(nocsrElementsBuffer.size() <= kMaxResponseLength, CHIP_ERROR_INVALID_ARGUMENT);
+    // kMaxRspLen classically; hybrid PQC adds the device's ML-DSA public key in vendor_reserved1.
+    VerifyOrReturnError(nocsrElementsBuffer.size() <= Credentials::kMaxNOCSRElementsLength, CHIP_ERROR_INVALID_ARGUMENT);
     VerifyOrReturnError(csrNonce.size() == Controller::kCSRNonceLength, CHIP_ERROR_INVALID_ARGUMENT);
 
     ByteSpan csrSpan;

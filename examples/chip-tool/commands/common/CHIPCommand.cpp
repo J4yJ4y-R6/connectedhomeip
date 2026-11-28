@@ -38,6 +38,9 @@
 #endif // CHIP_CONFIG_TRANSPORT_TRACE_ENABLED
 
 std::map<CHIPCommand::CommissionerIdentity, std::unique_ptr<chip::Controller::DeviceCommissioner>> CHIPCommand::mCommissioners;
+#if CHIP_PQC_NOC_ALTSIG
+std::map<CHIPCommand::CommissionerIdentity, std::unique_ptr<chip::Crypto::DilithiumKeypair>> CHIPCommand::sCommissionerAltKeys;
+#endif
 std::set<CHIPCommand *> CHIPCommand::sDeferredCleanups;
 
 using DeviceControllerFactory = chip::Controller::DeviceControllerFactory;
@@ -506,6 +509,18 @@ CHIP_ERROR CHIPCommand::InitializeCommissioner(CommissionerIdentity & identity, 
 
         ReturnLogErrorOnFailure(ephemeralKey.Initialize(chip::Crypto::ECPKeyTarget::ECDSA));
 
+#if CHIP_PQC_NOC_ALTSIG
+        {
+            // Like the P-256 op key above, fresh per process; its public half goes into our own NOC.
+            auto altKey = std::make_unique<chip::Crypto::DilithiumKeypair>();
+            ReturnLogErrorOnFailure(altKey->Initialize());
+            chip::Crypto::DilithiumPublicKey altPub;
+            ReturnLogErrorOnFailure(altKey->Pubkey(altPub));
+            mCredIssuerCmds->GetCredentialIssuer()->SetAltSubjectPublicKeyForNextNOCRequest(altPub);
+            sCommissionerAltKeys[identity] = std::move(altKey);
+        }
+#endif
+
         ReturnLogErrorOnFailure(mCredIssuerCmds->GenerateControllerNOCChain(identity.mLocalNodeId, fabricId,
                                                                             mCommissionerStorage.GetCommissionerCATs(),
                                                                             ephemeralKey, rcacSpan, icacSpan, nocSpan));
@@ -527,6 +542,15 @@ CHIP_ERROR CHIPCommand::InitializeCommissioner(CommissionerIdentity & identity, 
     commissionerParams.controllerVendorId             = mCommissionerVendorId.ValueOr(chip::VendorId::TestVendor1);
 
     ReturnLogErrorOnFailure(DeviceControllerFactory::GetInstance().SetupCommissioner(commissionerParams, *(commissioner.get())));
+
+#if CHIP_PQC_NOC_ALTSIG
+    if (auto it = sCommissionerAltKeys.find(identity); it != sCommissionerAltKeys.end())
+    {
+        // GetFabricTable() is const; the shared system-state FabricTable is the same object.
+        ReturnLogErrorOnFailure(DeviceControllerFactory::GetInstance().GetSystemState()->Fabrics()->SetExternallyOwnedOperationalAltKeypair(
+            commissioner->GetFabricIndex(), it->second.get()));
+    }
+#endif
 
     if (identity.mName != kIdentityNull)
     {

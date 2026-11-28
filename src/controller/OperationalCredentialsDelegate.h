@@ -19,6 +19,7 @@
 #pragma once
 
 #include <app/util/basic-types.h>
+#include <credentials/CHIPCert.h>
 #include <crypto/CHIPCryptoPAL.h>
 #include <lib/core/CHIPCallback.h>
 #include <lib/core/PeerId.h>
@@ -33,7 +34,8 @@ typedef void (*OnNOCChainGeneration)(void * context, CHIP_ERROR status, const By
                                      const ByteSpan & rcac, Optional<Crypto::IdentityProtectionKeySpan> ipk,
                                      Optional<NodeId> adminSubject);
 
-inline constexpr uint32_t kMaxCHIPDERCertLength = 600;
+// 600 classically; grows with the hybrid PQC ML-DSA cert extensions.
+inline constexpr uint32_t kMaxCHIPDERCertLength = Credentials::kMaxDERCertLength;
 inline constexpr size_t kCSRNonceLength         = 32;
 
 /// Callbacks for CHIP operational credentials generation
@@ -80,6 +82,14 @@ public:
      *   fabric ID.
      */
     virtual void SetFabricIdForNextNOCRequest(FabricId fabricId) {}
+
+#if CHIP_PQC_NOC_ALTSIG
+    /**
+     *   Hybrid PQC: ML-DSA public key to certify (alt-public-key extension) in the next NOC this
+     *   delegate generates. Delegates that don't support it ignore it and issue classical NOCs.
+     */
+    virtual void SetAltSubjectPublicKeyForNextNOCRequest(const Crypto::DilithiumPublicKey & altPublicKey) {}
+#endif
 
     /**
      * ObtainCsrNonce can be overridden to return CHIP_ERROR_NOT_IMPLEMENTED to

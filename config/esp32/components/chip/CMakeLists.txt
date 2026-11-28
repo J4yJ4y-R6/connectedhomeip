@@ -85,7 +85,7 @@ if(NOT DEFINED MATTERBENCH_PQC_DILITHIUM)
     set(MATTERBENCH_PQC_DILITHIUM ${MATTERBENCH_PQC})
 endif()
 chip_gn_arg_bool("chip_crypto_pqc_dilithium" ${MATTERBENCH_PQC_DILITHIUM})
-# PQC level: Kyber K = 2/3/4 (512/768/1024), Dilithium mode = 2/3/5
+# PQC level: ML-KEM K = 2/3/4 (512/768/1024), ML-DSA mode = 2/3/5 (44/65/87). Default: 512/44
 if(NOT DEFINED MATTERBENCH_PQC_KYBER_K)
     set(MATTERBENCH_PQC_KYBER_K 2)
 endif()

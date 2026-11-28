@@ -61,7 +61,7 @@ CONFIG_LWIP_IPV6_NUM_ADDRESSES=6
 # Enable OTA Requestor
 CONFIG_ENABLE_OTA_REQUESTOR=y
 
-# PQC: CASE messages grow to ~1.4KB (Sigma1), ~6KB (Sigma2/3) with Kyber+Dilithium
+# PQC: CASE messages grow to ~1.4KB (Sigma1), ~6KB (Sigma2/3) with ML-KEM-768+ML-DSA-65 (smaller at the default 512/44)
 # Expand mbedTLS TLS record buffers to match the 16KB PacketBuffer cap
 CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384

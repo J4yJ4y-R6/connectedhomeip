@@ -66,7 +66,7 @@ enum class PBKDFParamRequestTags : uint8_t
     kHasPBKDFParameters     = 4,
     kInitiatorSessionParams = 5,
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC extension: Kyber-768 initiator public key (1184 B).
+    // Hybrid PQC extension: ML-KEM initiator public key (kKyber_PublicKey_Length, 800 B at ML-KEM-512).
     kInitiatorKyberPubKey = 100,
 #endif
 };
@@ -79,7 +79,7 @@ enum class PBKDFParamResponseTags : uint8_t
     kPbkdfParameters        = 4,
     kResponderSessionParams = 5,
 #if CHIP_CRYPTO_PQC
-    // Hybrid PQC extension: Kyber-768 ciphertext encapsulated to the initiator's pubkey (1088 B).
+    // Hybrid PQC extension: ML-KEM ciphertext encapsulated to the initiator's pubkey (kKyber_Ciphertext_Length, 768 B at ML-KEM-512).
     kKyberCiphertext = 100,
 #endif
 };
@@ -352,7 +352,7 @@ CHIP_ERROR PASESession::DeriveSecureSession(CryptoContext & session)
 #if CHIP_CRYPTO_PQC
     if (mKyber != nullptr && mKyber->secretReady)
     {
-        // HKDF-Extract(salt = Kyber secret, IKM = SPAKE2+ Ke) binds the session keys to both exchanges.
+        // HKDF-Extract(salt = ML-KEM shared secret, IKM = SPAKE2+ Ke) binds the session keys to both exchanges.
         salt = ByteSpan(mKyber->sharedSecret.ConstBytes(), mKyber->sharedSecret.Length());
         ChipLogProgress(SecureChannel, "[PQC] PASE: mixed " CHIP_PQC_KYBER_NAME " shared secret into session-key derivation");
     }

@@ -77,6 +77,15 @@ public:
 
     void SetFabricIdForNextNOCRequest(FabricId fabricId) override { mNextFabricId = fabricId; }
 
+#if CHIP_PQC_NOC_ALTSIG
+    // Consumed (and cleared) by the next GenerateNOCChainAfterValidation.
+    void SetAltSubjectPublicKeyForNextNOCRequest(const Crypto::DilithiumPublicKey & altPublicKey) override
+    {
+        mNextAltSubjectPublicKey    = altPublicKey;
+        mHasNextAltSubjectPublicKey = true;
+    }
+#endif
+
     void SetCATValuesForNextNOCRequest(CATValues cats) { mNextCATs = cats; }
 
     /**
@@ -137,6 +146,14 @@ private:
     CATValues mNextCATs         = kUndefinedCATs;
     bool mNodeIdRequested       = false;
     uint64_t mIndex             = 0;
+
+#if CHIP_PQC_NOC_ALTSIG
+    // Hybrid PQC: the root's ML-DSA key (persisted as its 32-byte seed) alt-signs every cert, and
+    // the chain is always RCAC -> NOC (the ICAC has no ML-DSA key, so it is omitted).
+    Crypto::DilithiumKeypair mRootAltIssuer;
+    Crypto::DilithiumPublicKey mNextAltSubjectPublicKey;
+    bool mHasNextAltSubjectPublicKey = false;
+#endif
 };
 
 } // namespace Controller

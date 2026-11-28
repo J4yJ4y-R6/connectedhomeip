@@ -1579,6 +1579,98 @@ TEST_F(TestChipCert, TestChipCert_GenerateNOCRoot)
               CHIP_ERROR_INVALID_ARGUMENT);
 }
 
+#if CHIP_PQC_NOC_ALTSIG
+// Issue (X.509) + convert to TLV. altIssuer == nullptr -> no alt-signature extension;
+// subjectAltPub == nullptr -> no alt-public-key extension (classical-only subject).
+static CHIP_ERROR IssueHybridCert(bool isRoot, const ChipDN & subject, const ChipDN & issuer, const P256PublicKey & subjectPub,
+                                  const P256Keypair & issuerKp, const DilithiumPublicKey * subjectAltPub,
+                                  const DilithiumKeypair * altIssuer, MutableByteSpan & outChip)
+{
+    uint8_t der[kMaxDERCertLength];
+    MutableByteSpan derSpan(der);
+    X509CertRequestParams params = { 1234, 631161876, 729942000, subject, issuer };
+    if (subjectAltPub != nullptr)
+    {
+        params.AltSubjectPublicKey = ByteSpan(subjectAltPub->ConstBytes(), subjectAltPub->Length());
+    }
+    params.AltIssuerKeypair = altIssuer;
+    ReturnErrorOnFailure(isRoot ? NewRootX509Cert(params, issuerKp, derSpan)
+                                : NewNodeOperationalX509Cert(params, subjectPub, issuerKp, derSpan));
+    ChipLogProgress(Crypto, "[PQC] hybrid %s: X.509 DER %u B", isRoot ? "RCAC" : "NOC", static_cast<unsigned>(derSpan.size()));
+    ReturnErrorOnFailure(ConvertX509CertToChipCert(derSpan, outChip));
+    ChipLogProgress(Crypto, "[PQC] hybrid %s: Matter TLV %u B", isRoot ? "RCAC" : "NOC", static_cast<unsigned>(outChip.size()));
+    return CHIP_NO_ERROR;
+}
+
+TEST_F(TestChipCert, TestChipCert_HybridMlDsaChain)
+{
+    P256Keypair rootKp, nocKp;
+    ASSERT_EQ(rootKp.Initialize(ECPKeyTarget::ECDSA), CHIP_NO_ERROR);
+    ASSERT_EQ(nocKp.Initialize(ECPKeyTarget::ECDSA), CHIP_NO_ERROR);
+    DilithiumKeypair rootAlt, nocAlt, otherAlt;
+    ASSERT_EQ(rootAlt.Initialize(), CHIP_NO_ERROR);
+    ASSERT_EQ(nocAlt.Initialize(), CHIP_NO_ERROR);
+    ASSERT_EQ(otherAlt.Initialize(), CHIP_NO_ERROR);
+    DilithiumPublicKey rootAltPub, nocAltPub;
+    ASSERT_EQ(rootAlt.Pubkey(rootAltPub), CHIP_NO_ERROR);
+    ASSERT_EQ(nocAlt.Pubkey(nocAltPub), CHIP_NO_ERROR);
+
+    ChipDN rootDn, nocDn;
+    ASSERT_EQ(rootDn.AddAttribute_MatterRCACId(0x8888999944442222), CHIP_NO_ERROR);
+    ASSERT_EQ(nocDn.AddAttribute_MatterNodeId(0xABCDABCDABCDABCD), CHIP_NO_ERROR);
+    ASSERT_EQ(nocDn.AddAttribute_MatterFabricId(0xFAB00000FAB00001), CHIP_NO_ERROR);
+
+    // Hybrid RCAC: self-signed with both ECDSA and ML-DSA; round-trips TLV <-> X.509 unchanged.
+    uint8_t rcacBuf[kMaxCHIPCertLength];
+    MutableByteSpan rcac(rcacBuf);
+    ASSERT_EQ(IssueHybridCert(true, rootDn, rootDn, rootKp.Pubkey(), rootKp, &rootAltPub, &rootAlt, rcac), CHIP_NO_ERROR);
+    EXPECT_EQ(ValidateChipRCAC(rcac), CHIP_NO_ERROR);
+    {
+        uint8_t derBuf[kMaxDERCertLength];
+        MutableByteSpan der(derBuf);
+        uint8_t backBuf[kMaxCHIPCertLength];
+        MutableByteSpan back(backBuf);
+        ASSERT_EQ(ConvertChipCertToX509Cert(rcac, der), CHIP_NO_ERROR);
+        ASSERT_EQ(ConvertX509CertToChipCert(der, back), CHIP_NO_ERROR);
+        EXPECT_TRUE(back.data_equal(rcac));
+    }
+
+    ChipCertificateData rcacData;
+    ASSERT_EQ(DecodeChipCert(rcac, rcacData, CertDecodeFlags::kGenerateTBSHash), CHIP_NO_ERROR);
+    EXPECT_TRUE(rcacData.mCertFlags.Has(CertFlags::kAltPublicKeyPresent));
+    EXPECT_TRUE(rcacData.mAltPublicKey.data_equal(ByteSpan(rootAltPub.ConstBytes(), rootAltPub.Length())));
+
+    // Good NOC: both signatures verify; NOC alt key is the certified one.
+    uint8_t nocBuf[kMaxCHIPCertLength];
+    MutableByteSpan noc(nocBuf);
+    ChipCertificateData nocData;
+    ASSERT_EQ(IssueHybridCert(false, nocDn, rootDn, nocKp.Pubkey(), rootKp, &nocAltPub, &rootAlt, noc), CHIP_NO_ERROR);
+    ASSERT_EQ(DecodeChipCert(noc, nocData, CertDecodeFlags::kGenerateTBSHash), CHIP_NO_ERROR);
+    EXPECT_TRUE(nocData.mAltPublicKey.data_equal(ByteSpan(nocAltPub.ConstBytes(), nocAltPub.Length())));
+    EXPECT_EQ(VerifyCertSignature(nocData, rcacData), CHIP_NO_ERROR);
+
+    // ECDSA valid, ML-DSA alt-signature from the wrong key -> rejected by the ML-DSA check alone.
+    noc = MutableByteSpan(nocBuf);
+    ASSERT_EQ(IssueHybridCert(false, nocDn, rootDn, nocKp.Pubkey(), rootKp, &nocAltPub, &otherAlt, noc), CHIP_NO_ERROR);
+    ASSERT_EQ(DecodeChipCert(noc, nocData, CertDecodeFlags::kGenerateTBSHash), CHIP_NO_ERROR);
+    EXPECT_EQ(VerifyCertSignature(nocData, rcacData), CHIP_ERROR_INVALID_SIGNATURE);
+
+    // Downgrade: ECDSA-only NOC (no alt-signature) under a hybrid root -> rejected.
+    noc = MutableByteSpan(nocBuf);
+    ASSERT_EQ(IssueHybridCert(false, nocDn, rootDn, nocKp.Pubkey(), rootKp, &nocAltPub, nullptr, noc), CHIP_NO_ERROR);
+    ASSERT_EQ(DecodeChipCert(noc, nocData, CertDecodeFlags::kGenerateTBSHash), CHIP_NO_ERROR);
+    EXPECT_EQ(VerifyCertSignature(nocData, rcacData), CHIP_ERROR_INVALID_SIGNATURE);
+
+    // Classical-only node under a hybrid root: ML-DSA alt-signed NOC certifying no ML-DSA key -> accepted
+    // (the NOC stays unforgeable; that node authenticates with ECDSA only in CASE).
+    noc = MutableByteSpan(nocBuf);
+    ASSERT_EQ(IssueHybridCert(false, nocDn, rootDn, nocKp.Pubkey(), rootKp, nullptr, &rootAlt, noc), CHIP_NO_ERROR);
+    ASSERT_EQ(DecodeChipCert(noc, nocData, CertDecodeFlags::kGenerateTBSHash), CHIP_NO_ERROR);
+    EXPECT_FALSE(nocData.mCertFlags.Has(CertFlags::kAltPublicKeyPresent));
+    EXPECT_EQ(VerifyCertSignature(nocData, rcacData), CHIP_NO_ERROR);
+}
+#endif // CHIP_PQC_NOC_ALTSIG
+
 TEST_F(TestChipCert, TestChipCert_GenerateNOCICA)
 {
     // Generate a new keypair for cert signing
