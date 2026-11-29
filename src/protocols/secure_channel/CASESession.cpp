@@ -1294,8 +1294,10 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     bool responderDilithiumReady = false;
 #endif
     {
-        size_t msgR2SignedLen = EstimateStructOverhead(kMaxCHIPCertLength,     // responderNoc
-                                                       kMaxCHIPCertLength,     // responderICAC
+        // Actual cert sizes (already fetched), not 2 * kMaxCHIPCertLength: under PQC a max-size cert
+        // is ~4.2 KB, and this buffer lives on the ESP32 heap during the ML-DSA sign.
+        size_t msgR2SignedLen = EstimateStructOverhead(nocCert.size(),         // responderNoc
+                                                       icaCert.size(),         // responderICAC
                                                        kP256_PublicKey_Length, // responderEphPubKey
                                                        kP256_PublicKey_Length  // InitiatorEphPubKey
         );
@@ -2154,27 +2156,28 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
     MATTER_TRACE_COUNTER("Sigma3");
     MATTER_LOG_METRIC_END(kMetricDeviceCASESessionSigma2, err);
 
-    auto helper = WorkHelper<HandleSigma3Data>::Create(*this, &HandleSigma3b, &CASESession::HandleSigma3c);
-    VerifyOrExit(helper, err = CHIP_ERROR_NO_MEMORY);
+    // Heap order matters on small devices (hybrid PQC: ~6.6 KB Sigma3, ~4 KB certs): the work
+    // helper is created only after the received packet is released, and the RCAC buffer only after
+    // msgR3Encrypted is freed, so at most ~13.5 KB of these buffers are live at once.
+    Platform::SharedPtr<WorkHelper<HandleSigma3Data>> helper;
+    // msgR3Encrypted will be allocated and initialised within ParseSigma3()
+    Platform::ScopedMemoryBufferWithSize<uint8_t> msgR3Encrypted;
+    // both msgR3EncryptedPayload and msgR3MIC will become backed by msgR3Encrypted in ParseSigma3()
+    MutableByteSpan msgR3EncryptedPayload;
+    ByteSpan msgR3MIC;
+    FabricId fabricId = kUndefinedFabricId;
+
     {
-        auto & data = helper->mData;
+        VerifyOrExit(mFabricsTable != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
+        const auto * fabricInfo = mFabricsTable->FindFabricWithIndex(mFabricIndex);
+        VerifyOrExit(fabricInfo != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
+        fabricId = fabricInfo->GetFabricId();
+    }
 
-        {
-            VerifyOrExit(mFabricsTable != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
-            const auto * fabricInfo = mFabricsTable->FindFabricWithIndex(mFabricIndex);
-            VerifyOrExit(fabricInfo != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
-            data.fabricId = fabricInfo->GetFabricId();
-        }
+    VerifyOrExit(mEphemeralKey != nullptr, err = CHIP_ERROR_INTERNAL);
 
-        VerifyOrExit(mEphemeralKey != nullptr, err = CHIP_ERROR_INTERNAL);
-
-        // Step 1
-        // msgR3Encrypted will be allocated and initialised within ParseSigma3()
-        Platform::ScopedMemoryBufferWithSize<uint8_t> msgR3Encrypted;
-        // both msgR3EncryptedPayload and msgR3MIC will become backed by msgR3Encrypted in ParseSigma3()
-        MutableByteSpan msgR3EncryptedPayload;
-        ByteSpan msgR3MIC;
-        {
+    // Step 1
+    {
             System::PacketBufferTLVReader tlvReader;
             tlvReader.Init(std::move(msg));
             SuccessOrExit(err = ParseSigma3(tlvReader, msgR3Encrypted, msgR3EncryptedPayload, msgR3MIC));
@@ -2186,11 +2189,17 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
 
             // Add Sigma3 to the TranscriptHash which will be used to generate the Session Encryption Keys
             SuccessOrExit(err = mCommissioningHash.AddData(ByteSpan{ buf, bufLen }));
-        }
-        // Step 2 - Decrypt data blob
-        SuccessOrExit(err = AES_CCM_decrypt(msgR3EncryptedPayload.data(), msgR3EncryptedPayload.size(), nullptr, 0, msgR3MIC.data(),
-                                            msgR3MIC.size(), sr3k.KeyHandle(), kTBEData3_Nonce, kTBEDataNonceLength,
-                                            msgR3EncryptedPayload.data()));
+    }
+    // Step 2 - Decrypt data blob
+    SuccessOrExit(err = AES_CCM_decrypt(msgR3EncryptedPayload.data(), msgR3EncryptedPayload.size(), nullptr, 0, msgR3MIC.data(),
+                                        msgR3MIC.size(), sr3k.KeyHandle(), kTBEData3_Nonce, kTBEDataNonceLength,
+                                        msgR3EncryptedPayload.data()));
+
+    helper = WorkHelper<HandleSigma3Data>::Create(*this, &HandleSigma3b, &CASESession::HandleSigma3c);
+    VerifyOrExit(helper, err = CHIP_ERROR_NO_MEMORY);
+    {
+        auto & data = helper->mData;
+        data.fabricId = fabricId;
 
         decryptedDataTlvReader.Init(msgR3EncryptedPayload.data(), msgR3EncryptedPayload.size());
         SuccessOrExit(err = ParseSigma3TBEData(decryptedDataTlvReader, data));
@@ -2208,15 +2217,6 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
         SuccessOrExit(err = ConstructTBSData(data.initiatorNOC, data.initiatorICAC, ByteSpan(mRemotePubKey, mRemotePubKey.Length()),
                                              ByteSpan(mEphemeralKey->Pubkey(), mEphemeralKey->Pubkey().Length()),
                                              data.msgR3SignedSpan));
-
-        // Prepare for Step 4/5
-        {
-            MutableByteSpan fabricRCAC{ data.rootCertBuf };
-            SuccessOrExit(err = mFabricsTable->FetchRootCert(mFabricIndex, fabricRCAC));
-            data.fabricRCAC = fabricRCAC;
-            // TODO probably should make SetEffectiveTime static and call closer to VerifyCredentials
-            SuccessOrExit(err = SetEffectiveTime());
-        }
 
         // Copy remaining needed data into work structure
         {
@@ -2242,6 +2242,22 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
             SuccessOrExit(err = signedDataTlvReader.ExitContainer(containerType));
         }
 
+        // Nothing points into the decrypted blob any more (NOC/ICAC re-pointed above, the
+        // signatures were copied into `data`): free it before fetching the ~4 KB RCAC.
+        msgR3Encrypted.Free();
+        msgR3EncryptedPayload = MutableByteSpan();
+        msgR3MIC              = ByteSpan();
+
+        // Prepare for Step 4/5
+        {
+            VerifyOrExit(data.rootCertBuf.Alloc(Credentials::kMaxCHIPCertLength), err = CHIP_ERROR_NO_MEMORY);
+            MutableByteSpan fabricRCAC{ data.rootCertBuf.Get(), Credentials::kMaxCHIPCertLength };
+            SuccessOrExit(err = mFabricsTable->FetchRootCert(mFabricIndex, fabricRCAC));
+            data.fabricRCAC = fabricRCAC;
+            // TODO probably should make SetEffectiveTime static and call closer to VerifyCredentials
+            SuccessOrExit(err = SetEffectiveTime());
+        }
+
         SuccessOrExit(err = helper->ScheduleWork());
         mHandleSigma3Helper = helper;
         mExchangeCtxt.Value()->WillSendMessage();
@@ -2251,6 +2267,8 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
 exit:
     if (err != CHIP_NO_ERROR)
     {
+        // Error source locations are compiled out on embedded targets; keep the failure visible.
+        ChipLogError(SecureChannel, "HandleSigma3a failed: %" CHIP_ERROR_FORMAT, err.Format());
         SendStatusReport(mExchangeCtxt, kProtocolCodeInvalidParam);
     }
 

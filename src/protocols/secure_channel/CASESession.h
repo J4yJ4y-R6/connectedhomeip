@@ -356,7 +356,8 @@ protected:
         ByteSpan initiatorNOC;
         ByteSpan initiatorICAC;
 
-        uint8_t rootCertBuf[Credentials::kMaxCHIPCertLength];
+        // Allocated (kMaxCHIPCertLength, ~4.2 KB under PQC) only once msgR3Encrypted is freed.
+        chip::Platform::ScopedMemoryBuffer<uint8_t> rootCertBuf;
         ByteSpan fabricRCAC;
 
         Crypto::P256ECDSASignature tbsData3Signature;

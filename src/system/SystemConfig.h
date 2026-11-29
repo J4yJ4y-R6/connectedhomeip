@@ -463,18 +463,20 @@
  *      Sigma1 = 1384 B, Sigma2 = 1843 B, so 2304 (incl. header reserve) leaves ~400 B margin;
  *      the default ML-KEM-512 (768 B ct, 800 B pk) is smaller.
  *      Do not over-size: on ESP32 PBUF_RAM every buffer costs this much contiguous heap, and at
- *      4096 the Sigma2 send intermittently failed with "PacketBuffer: pool EMPTY". With CHIP_CRYPTO_PQC_DILITHIUM the ephemeral ML-DSA public key and
- *      signature are added as well (ML-DSA-44: 1312 + 2420 B; ML-DSA-65: 1952 + 3309 B, which
- *      measured ~7.7 KB Sigma2), hence the larger ceiling.
+ *      4096 the Sigma2 send intermittently failed with "PacketBuffer: pool EMPTY". With CHIP_CRYPTO_PQC_DILITHIUM the ML-DSA signature and the
+ *      hybrid NOC (+ ML-DSA public key + issuer alt-signature, ~4.1 KB per cert at ML-DSA-44) are
+ *      added as well (~10.2 KB cap at ML-KEM-512/ML-DSA-44), hence the larger ceiling.
  *
  *      Note this is also the per-buffer allocation size when packet buffers come from the lwIP heap
  *      (CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM), so it is charged against free heap on every
  *      PacketBuffer - keep it no larger than the largest message actually sent.
  */
 #ifndef CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX
-// Largest Sigma2 = classical part + ML-KEM ciphertext (+ ML-DSA pubkey + signature). The classical
-// part is ~1.2 KB measured (2304 - 1088 for ML-KEM-768); with ML-DSA 3.2 KB covers the same plus
-// margin. (ML-KEM ct, ML-DSA pk + sig) per level: K=2 768 | K=3 1088 | K=4 1568; D2 3732 | D3 5261 | D5 7219.
+// Largest Sigma2/3 = classical part + ML-KEM ciphertext (+ ML-DSA terms). The classical part is
+// ~1.2 KB measured (2304 - 1088 for ML-KEM-768); with ML-DSA 3.2 KB covers the same plus margin.
+// ML-DSA term (hybrid NOC): the TBE ML-DSA signature + the NOC's growth by its alt public key and
+// issuer alt-signature extensions (~64 B framing) = 2*sig + pk + 64.
+// (ML-KEM ct) K=2 768 | K=3 1088 | K=4 1568; (ML-DSA) D2 6216 | D3 8634 | D5 11910.
 #if CHIP_PQC_KYBER_K == 2
 #define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 768
 #elif CHIP_PQC_KYBER_K == 4
@@ -483,11 +485,11 @@
 #define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 1088
 #endif
 #if CHIP_PQC_DILITHIUM_MODE == 2
-#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 3732
+#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 6216
 #elif CHIP_PQC_DILITHIUM_MODE == 5
-#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 7219
+#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 11910
 #else
-#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 5261
+#define CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_ 8634
 #endif
 #if CHIP_CRYPTO_PQC_DILITHIUM
 #define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX \

@@ -40,6 +40,7 @@
 #include <lib/core/TLV.h>
 #include <lib/support/BitFlags.h>
 #include <lib/support/DLLUtil.h>
+#include <lib/support/ScopedMemoryBuffer.h>
 #include <lib/support/Span.h>
 #include <system/SystemClock.h>
 
@@ -80,6 +81,34 @@ inline constexpr uint8_t kOID_PQC_AltSignature[] = { 0x69, 0x81, 0x87, 0x88, 0xc
 static constexpr uint32_t kMaxCHIPCertLength = 400;
 static constexpr uint32_t kMaxDERCertLength  = 600;
 #endif
+
+/**
+ * Scratch buffer for one certificate. A plain array classically; heap-backed under hybrid PQC,
+ * where a max-size cert is ~4.2 KB and embedded stacks (ESP32 CHIP task, -Wstack-usage=8192)
+ * can't hold several. On allocation failure Span() is empty, so the following fetch or decode
+ * fails with CHIP_ERROR_BUFFER_TOO_SMALL instead of succeeding.
+ */
+template <size_t kSize = kMaxCHIPCertLength>
+class CertBuffer
+{
+public:
+#if CHIP_PQC_NOC_ALTSIG
+    CertBuffer() { (void) mBuf.Alloc(kSize); }
+    uint8_t * Data() { return mBuf.Get(); }
+    size_t Size() const { return mBuf ? kSize : 0; }
+#else
+    uint8_t * Data() { return mBuf; }
+    size_t Size() const { return kSize; }
+#endif
+    MutableByteSpan Span() { return MutableByteSpan(Data(), Size()); }
+
+private:
+#if CHIP_PQC_NOC_ALTSIG
+    Platform::ScopedMemoryBuffer<uint8_t> mBuf;
+#else
+    uint8_t mBuf[kSize];
+#endif
+};
 
 // As per spec section 11.24 (Wi-Fi Authentication with Per-Device Credentials)
 inline constexpr uint32_t kMaxCHIPCompactNetworkIdentityLength = 137;

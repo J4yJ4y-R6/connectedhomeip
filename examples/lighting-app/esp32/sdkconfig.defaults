@@ -73,7 +73,8 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_CHIP_TASK_STACK_SIZE=28672
 
-# PQC: a hybrid CASE Sigma2 is ~7.7KB, far beyond the ~1.5KB lwIP pbuf pool buffer.
+# PQC: a hybrid CASE Sigma2/3 is ~9-10KB with the hybrid ML-DSA NOC (~4.1KB cert + ML-DSA sig),
+# far beyond the ~1.5KB lwIP pbuf pool buffer.
 # Switch CHIP PacketBuffers to heap-backed PBUF_RAM (maps to
 # CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM via src/platform/ESP32/SystemPlatformConfig.h)
 # so CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX applies.

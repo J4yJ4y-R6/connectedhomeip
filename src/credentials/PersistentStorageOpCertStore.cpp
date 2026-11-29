@@ -72,10 +72,11 @@ bool StorageHasCertificate(PersistentStorageDelegate * storage, FabricIndex fabr
     // TODO(#16958): need to actually read the cert to know if it's there due to platforms not
     //               properly enforcing CHIP_ERROR_BUFFER_TOO_SMALL behavior needed by
     //               PersistentStorageDelegate.
-    uint8_t placeHolderCertBuffer[kMaxCHIPCertLength];
+    CertBuffer<> placeHolderCertBuffer;
+    VerifyOrReturnValue(placeHolderCertBuffer.Size() != 0, false); // OOM (PQC heap buffer)
 
-    uint16_t keySize = sizeof(placeHolderCertBuffer);
-    CHIP_ERROR err   = storage->SyncGetKeyValue(storageKey.KeyName(), &placeHolderCertBuffer[0], keySize);
+    uint16_t keySize = static_cast<uint16_t>(placeHolderCertBuffer.Size());
+    CHIP_ERROR err   = storage->SyncGetKeyValue(storageKey.KeyName(), placeHolderCertBuffer.Data(), keySize);
 
     return (err == CHIP_NO_ERROR);
 }
@@ -722,13 +723,14 @@ CHIP_ERROR PersistentStorageOpCertStore::GetVidVerificationElement(FabricIndex f
         return CHIP_ERROR_INVALID_ARGUMENT;
     }
 
-    uint8_t storageBuffer[kMaxCHIPCertLength];
-    uint16_t keySize = sizeof(storageBuffer);
+    CertBuffer<> storageBuffer;
+    VerifyOrReturnError(storageBuffer.Size() != 0, CHIP_ERROR_NO_MEMORY);
+    uint16_t keySize = static_cast<uint16_t>(storageBuffer.Size());
     static_assert(kMaxCHIPCertLength > (2 * (Crypto::kVendorIdVerificationStatementV1Size)),
                   "Assuming that at least two VidVerificationStatement fit in a CHIP Cert to give space for future growth and "
                   "upgrade/downgrade scenarios.");
 
-    CHIP_ERROR err = mStorage->SyncGetKeyValue(keyName.KeyName(), &storageBuffer[0], keySize);
+    CHIP_ERROR err = mStorage->SyncGetKeyValue(keyName.KeyName(), storageBuffer.Data(), keySize);
     if ((err == CHIP_ERROR_PERSISTED_STORAGE_VALUE_NOT_FOUND) || (err == CHIP_ERROR_NOT_FOUND))
     {
         outElement.reduce_size(0);
@@ -737,7 +739,7 @@ CHIP_ERROR PersistentStorageOpCertStore::GetVidVerificationElement(FabricIndex f
 
     if (err == CHIP_NO_ERROR)
     {
-        return CopySpanToMutableSpan(ByteSpan{ &storageBuffer[0], static_cast<size_t>(keySize) }, outElement);
+        return CopySpanToMutableSpan(ByteSpan{ storageBuffer.Data(), static_cast<size_t>(keySize) }, outElement);
     }
 
     return err;

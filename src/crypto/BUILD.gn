@@ -62,6 +62,10 @@ buildconfig_header("crypto_buildconfig") {
 source_set("public_headers") {
   sources = [
     "CHIPCryptoPAL.h",
+
+    # Header-only ML-KEM/ML-DSA types; public so OperationalKeystore.h / CHIPCert.h can use
+    # them (cryptopal_pqc depends on this target, so it can't own the header without a cycle).
+    "CHIPCryptoPALPQC.h",
     "OperationalKeystore.h",
     "SessionKeystore.h",
   ]
@@ -176,7 +180,6 @@ if (chip_crypto_pqc) {
   source_set("cryptopal_pqc") {
     sources = [
       "CHIPCryptoPALPQC.cpp",
-      "CHIPCryptoPALPQC.h",
       "CHIPCryptoPALPQCSession.cpp",
       "CHIPCryptoPALPQCSession.h",
     ]
