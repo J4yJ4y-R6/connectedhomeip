@@ -1241,14 +1241,21 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     VerifyOrReturnError(GetLocalSessionId().HasValue(), CHIP_ERROR_INCORRECT_STATE);
     outSigma2Data.responderSessionId = GetLocalSessionId().Value();
 
+    // Probe for an ICAC with an empty buffer first: hybrid PQC chains never have one, so this avoids a
+    // ~4.2 KB alloc/free that fragments the ESP32 heap right before the Sigma2 peak.
     chip::Platform::ScopedMemoryBuffer<uint8_t> icacBuf;
-    VerifyOrReturnError(icacBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
+    MutableByteSpan icaCert;
+    CHIP_ERROR icacErr = mFabricsTable->FetchICACert(mFabricIndex, icaCert);
+    if (icacErr == CHIP_ERROR_BUFFER_TOO_SMALL)
+    {
+        VerifyOrReturnError(icacBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
+        icaCert = MutableByteSpan{ icacBuf.Get(), kMaxCHIPCertLength };
+        icacErr = mFabricsTable->FetchICACert(mFabricIndex, icaCert);
+    }
+    ReturnErrorOnFailure(icacErr);
 
     chip::Platform::ScopedMemoryBuffer<uint8_t> nocBuf;
     VerifyOrReturnError(nocBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
-
-    MutableByteSpan icaCert{ icacBuf.Get(), kMaxCHIPCertLength };
-    ReturnErrorOnFailure(mFabricsTable->FetchICACert(mFabricIndex, icaCert));
 
     MutableByteSpan nocCert{ nocBuf.Get(), kMaxCHIPCertLength };
     ReturnErrorOnFailure(mFabricsTable->FetchNOCCert(mFabricIndex, nocCert));
@@ -1599,6 +1606,20 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
 {
     MATTER_TRACE_SCOPE("HandleSigma2", "CASESession");
     ChipLogProgress(SecureChannel, "Received Sigma2 msg");
+
+#if CHIP_CRYPTO_PQC
+    // Ack Sigma2 right away instead of piggybacking on Sigma3: a hybrid Sigma2 is ~7.3 KB and the
+    // responder keeps it for retransmission until acked. On a small device that buffer would still be
+    // held when our ~6.6 KB IP-fragmented Sigma3 arrives and must be reassembled (ESP32 NO_MEMORY).
+    if (mExchangeCtxt.HasValue())
+    {
+        CHIP_ERROR ackErr = mExchangeCtxt.Value()->FlushAcks();
+        if (ackErr != CHIP_NO_ERROR)
+        {
+            ChipLogError(SecureChannel, "Failed to send early ack for Sigma2: %" CHIP_ERROR_FORMAT, ackErr.Format());
+        }
+    }
+#endif
 
     VerifyOrReturnError(mEphemeralKey != nullptr, CHIP_ERROR_INTERNAL);
 
@@ -2424,6 +2445,15 @@ CHIP_ERROR CASESession::HandleSigma3c(HandleSigma3Data & data, CHIP_ERROR status
     {
         SuccessOrExit(err = ExtractCATsFromOpCert(data.initiatorNOC, mPeerCATs));
     }
+
+    // Peer certs and TBS data are no longer needed: release ~8 KB (PQC) before resumption save,
+    // the status report and session activation instead of after Finish().
+    data.initiatorNOC  = ByteSpan();
+    data.initiatorICAC = ByteSpan();
+    data.fabricRCAC    = ByteSpan();
+    data.msgR3SignedSpan = MutableByteSpan();
+    data.msgR3Signed.Free();
+    data.rootCertBuf.Free();
 
     if (mSessionResumptionStorage != nullptr)
     {

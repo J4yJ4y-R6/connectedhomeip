@@ -841,8 +841,11 @@ void BLEManagerImpl::DriveBLEState(void)
         }
     }
 
-    // Stop the CHIPoBLE GATT service if needed.
-    if (mServiceMode != ConnectivityManager::kCHIPoBLEServiceMode_Enabled && mFlags.Has(Flags::kGATTServiceStarted))
+    // Stop the CHIPoBLE GATT service if needed. Wait for open links to close first: deiniting with a
+    // pending terminate makes ble_hs_stop skip it (EALREADY) and the controller asserts in r_rwble_reset.
+    // HandleGAPDisconnect reschedules DriveBLEState once the link is gone.
+    if (mServiceMode != ConnectivityManager::kCHIPoBLEServiceMode_Enabled && mFlags.Has(Flags::kGATTServiceStarted) &&
+        mNumGAPCons == 0)
     {
         DeinitESPBleLayer();
         mFlags.ClearAll().Set(Flags::kBleDeinitAndMemReleased);
@@ -1688,6 +1691,20 @@ CHIP_ERROR BLEManagerImpl::HandleGAPPeripheralConnect(struct ble_gap_event * gap
 
     // Track the number of active GAP connections.
     mNumGAPCons++;
+
+    // Wi-Fi/BLE coex skips BLE connection events while Wi-Fi scans/connects (ConnectNetwork); the
+    // central's default supervision timeout (BlueZ: 420 ms) then drops the link (HCI 0x08). Ask for 6 s.
+    {
+        const struct ble_gap_upd_params connParams = {
+            .itvl_min = 24, .itvl_max = 40, .latency = 0, .supervision_timeout = 600, .min_ce_len = 0, .max_ce_len = 0
+        };
+        int rc = ble_gap_update_params(gapEvent->connect.conn_handle, &connParams);
+        if (rc != 0)
+        {
+            ChipLogError(DeviceLayer, "ble_gap_update_params failed: %d", rc);
+        }
+    }
+
     err = SetSubscribed(gapEvent->connect.conn_handle);
     VerifyOrExit(err != CHIP_ERROR_NO_MEMORY, err = CHIP_NO_ERROR);
     SuccessOrExit(err);
@@ -1718,8 +1735,8 @@ CHIP_ERROR BLEManagerImpl::HandleGAPConnect(struct ble_gap_event * gapEvent)
 
 CHIP_ERROR BLEManagerImpl::HandleGAPDisconnect(struct ble_gap_event * gapEvent)
 {
-    ChipLogProgress(DeviceLayer, "BLE GAP connection terminated (con %u reason 0x%02x)", gapEvent->disconnect.conn.conn_handle,
-                    gapEvent->disconnect.reason);
+    ChipLogError(DeviceLayer, "BLE GAP connection terminated (con %u reason 0x%02x)", gapEvent->disconnect.conn.conn_handle,
+                 gapEvent->disconnect.reason);
 
     // Update the number of GAP connections.
     if (mNumGAPCons > 0)

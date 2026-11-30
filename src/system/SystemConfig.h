@@ -465,17 +465,20 @@
  *      Do not over-size: on ESP32 PBUF_RAM every buffer costs this much contiguous heap, and at
  *      4096 the Sigma2 send intermittently failed with "PacketBuffer: pool EMPTY". With CHIP_CRYPTO_PQC_DILITHIUM the ML-DSA signature and the
  *      hybrid NOC (+ ML-DSA public key + issuer alt-signature, ~4.1 KB per cert at ML-DSA-44) are
- *      added as well (~10.2 KB cap at ML-KEM-512/ML-DSA-44), hence the larger ceiling.
+ *      added as well (~8.6 KB cap at ML-KEM-512/ML-DSA-44), hence the larger ceiling.
  *
  *      Note this is also the per-buffer allocation size when packet buffers come from the lwIP heap
  *      (CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM), so it is charged against free heap on every
  *      PacketBuffer - keep it no larger than the largest message actually sent.
  */
 #ifndef CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX
-// Largest Sigma2/3 = classical part + ML-KEM ciphertext (+ ML-DSA terms). The classical part is
-// ~1.2 KB measured (2304 - 1088 for ML-KEM-768); with ML-DSA 3.2 KB covers the same plus margin.
+// Largest Sigma2/3 = classical part + ML-KEM ciphertext (+ ML-DSA terms). The classical part
+// (incl. a ~0.3 KB classical NOC) is ~0.75 KB measured (1843 - 1088 at ML-KEM-768); 1600 leaves
+// ~850 B margin incl. header reserve. Don't over-size: on ESP32 several paths (IM responses,
+// reports) malloc this full size per message, so it directly eats the ~20 KB free heap.
 // ML-DSA term (hybrid NOC): the TBE ML-DSA signature + the NOC's growth by its alt public key and
 // issuer alt-signature extensions (~64 B framing) = 2*sig + pk + 64.
+// Check at K2/D2: measured Sigma3 6599 B, Sigma2 ~ +0.9 KB ~ 7.5 KB < 8584.
 // (ML-KEM ct) K=2 768 | K=3 1088 | K=4 1568; (ML-DSA) D2 6216 | D3 8634 | D5 11910.
 #if CHIP_PQC_KYBER_K == 2
 #define CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ 768
@@ -493,7 +496,7 @@
 #endif
 #if CHIP_CRYPTO_PQC_DILITHIUM
 #define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX \
-    (3200 + CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ + CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_)
+    (1600 + CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_ + CHIP_SYSTEM_CONFIG_PQC_DILITHIUM_BYTES_)
 #else
 #define CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX (1216 + CHIP_SYSTEM_CONFIG_PQC_KYBER_CT_BYTES_)
 #endif

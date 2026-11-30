@@ -261,6 +261,10 @@ protected:
 #if CHIP_CONFIG_SLOW_CRYPTO
 constexpr uint32_t sTestCaseMessageCount           = 8;
 constexpr uint32_t sTestCaseResumptionMessageCount = 6;
+#elif CHIP_CRYPTO_PQC
+// +1: under PQC the initiator acks Sigma2 with a standalone ack instead of piggybacking it on Sigma3.
+constexpr uint32_t sTestCaseMessageCount           = 6;
+constexpr uint32_t sTestCaseResumptionMessageCount = 4;
 #else  // CHIP_CONFIG_SLOW_CRYPTO
 constexpr uint32_t sTestCaseMessageCount           = 5;
 constexpr uint32_t sTestCaseResumptionMessageCount = 4;

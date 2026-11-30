@@ -344,36 +344,27 @@ static CHIP_ERROR DilithiumInitializeOnStack(void * ctx)
         return CHIP_ERROR_INTERNAL;
     }
 
-    uint8_t *pub = reinterpret_cast<uint8_t *>(malloc(sig->length_public_key));
-    uint8_t *priv = reinterpret_cast<uint8_t *>(malloc(sig->length_secret_key));
-    if (!pub || !priv)
+    // Keygen straight into the keypair's own buffers: no ~3.9 KB temporary pk/sk copies, which
+    // the ESP32 heap can't spare during CASE.
+    const size_t pkLen = sig->length_public_key;
+    const size_t skLen = sig->length_secret_key;
+    if (a.pub_cap != pkLen || a.priv_cap != skLen)
     {
         OQS_SIG_free(sig);
-        free(pub);
-        free(priv);
-        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - malloc failed");
-        return CHIP_ERROR_NO_MEMORY;
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - key buffer size mismatch");
+        return CHIP_ERROR_INTERNAL;
     }
 
-    int keygenRc = a.seed ? OQS_SIG_keypair_from_seed(sig, pub, priv, a.seed) : OQS_SIG_keypair(sig, pub, priv);
+    int keygenRc = a.seed ? OQS_SIG_keypair_from_seed(sig, mPublic, mPrivate, a.seed) : OQS_SIG_keypair(sig, mPublic, mPrivate);
+    OQS_SIG_free(sig);
     if (keygenRc != OQS_SUCCESS)
     {
-        free(pub);
-        free(priv);
-        OQS_SIG_free(sig);
+        ClearSecretData(mPrivate, skLen);
         ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - keypair generation failed");
         return CHIP_ERROR_INTERNAL;
     }
 
-    size_t copy_pub = std::min<size_t>(sig->length_public_key, a.pub_cap);
-    size_t copy_priv = std::min<size_t>(sig->length_secret_key, a.priv_cap);
-    memcpy(mPublic, pub, copy_pub);
-    memcpy(mPrivate, priv, copy_priv);
-
-    free(pub);
-    free(priv);
-    OQS_SIG_free(sig);
-    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - SUCCESS (pk=%zu, sk=%zu)", copy_pub, copy_priv);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Initialize() - SUCCESS (pk=%zu, sk=%zu)", pkLen, skLen);
     return CHIP_NO_ERROR;
 #else
     (void)mPublic;
@@ -435,37 +426,25 @@ static CHIP_ERROR DilithiumSignOnStack(void * ctx)
         return CHIP_ERROR_INTERNAL;
     }
 
+    // Sign straight into the output buffer (no 2.4 KB heap temporary).
     size_t sig_len = sig->length_signature;
-    uint8_t *signed_msg = reinterpret_cast<uint8_t *>(malloc(sig_len));
-    if (!signed_msg)
+    if (out_sig.Capacity() < sig_len)
     {
         OQS_SIG_free(sig);
-        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - malloc failed");
-        return CHIP_ERROR_NO_MEMORY;
+        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - output buffer too small");
+        return CHIP_ERROR_BUFFER_TOO_SMALL;
     }
 
-    if (OQS_SIG_sign(sig, signed_msg, &sig_len, msg, msg_len, mPrivate) != OQS_SUCCESS)
+    int rc = OQS_SIG_sign(sig, out_sig.Bytes(), &sig_len, msg, msg_len, mPrivate);
+    OQS_SIG_free(sig);
+    if (rc != OQS_SUCCESS)
     {
-        free(signed_msg);
-        OQS_SIG_free(sig);
         ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - signing failed");
         return CHIP_ERROR_INTERNAL;
     }
+    ReturnErrorOnFailure(out_sig.SetLength(sig_len));
 
-    size_t copy_len = std::min<size_t>(sig_len, out_sig.Capacity());
-    CHIP_ERROR setLenErr = out_sig.SetLength(copy_len);
-    if (setLenErr != CHIP_NO_ERROR)
-    {
-        free(signed_msg);
-        OQS_SIG_free(sig);
-        ChipLogError(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - SetLength failed");
-        return setLenErr;
-    }
-    memcpy(out_sig.Bytes(), signed_msg, copy_len);
-
-    free(signed_msg);
-    OQS_SIG_free(sig);
-    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - SUCCESS (signature=%zu bytes)", copy_len);
+    ChipLogProgress(Crypto, "[PQC] " CHIP_PQC_DILITHIUM_NAME " Sign() - SUCCESS (signature=%zu bytes)", sig_len);
     return CHIP_NO_ERROR;
 #else
     (void)msg;
