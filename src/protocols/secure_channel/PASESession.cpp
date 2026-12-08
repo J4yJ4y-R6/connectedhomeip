@@ -48,6 +48,15 @@
 #include <tracing/macros.h>
 #include <transport/SessionManager.h>
 
+#if CHIP_CASE_BENCHMARK
+// PASE handshake benchmark hooks, implemented by the measurement firmware
+// (see examples/lighting-app/esp32/main/CaseBenchmarkHooks.cpp).
+extern "C" void MatterPaseBenchmarkOnResponderStart(void);
+extern "C" void MatterPaseBenchmarkOnResponderSessionEstablished(void);
+extern "C" void MatterBenchmarkOnSessionClear(void);
+extern "C" void MatterBenchmarkMark(const char * label);
+#endif // CHIP_CASE_BENCHMARK
+
 namespace {
 
 enum class PBKDFParamRequestTags : uint8_t
@@ -57,6 +66,10 @@ enum class PBKDFParamRequestTags : uint8_t
     kPasscodeId             = 3,
     kHasPBKDFParameters     = 4,
     kInitiatorSessionParams = 5,
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC extension: ML-KEM initiator public key (kKyber_PublicKey_Length, 800 B at ML-KEM-512).
+    kInitiatorKyberPubKey = 100,
+#endif
 };
 
 enum class PBKDFParamResponseTags : uint8_t
@@ -66,6 +79,10 @@ enum class PBKDFParamResponseTags : uint8_t
     kResponderSessionId     = 3,
     kPbkdfParameters        = 4,
     kResponderSessionParams = 5,
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC extension: ML-KEM ciphertext encapsulated to the initiator's pubkey (kKyber_Ciphertext_Length, 768 B at ML-KEM-512).
+    kKyberCiphertext = 100,
+#endif
 };
 
 enum class PBKDFParameterSetTags : uint8_t
@@ -138,6 +155,9 @@ void PASESession::Finish()
 void PASESession::Clear()
 {
     MATTER_TRACE_SCOPE("Clear", "PASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkOnSessionClear();
+#endif // CHIP_CASE_BENCHMARK
     // This function zeroes out and resets the memory used by the object.
     // It's done so that no security related information will be leaked.
     memset(&mPASEVerifier, 0, sizeof(mPASEVerifier));
@@ -153,6 +173,15 @@ void PASESession::Clear()
         chip::Platform::MemoryFree(mSalt);
         mSalt = nullptr;
     }
+#if CHIP_CRYPTO_PQC
+    if (mKyber != nullptr)
+    {
+        // ~KyberKeypair wipes the private key.
+        ClearSecretData(mKyber->sharedSecret.Bytes(), kKyber_SharedSecret_Length);
+        chip::Platform::Delete(mKyber);
+        mKyber = nullptr;
+    }
+#endif
     mPairingComplete = false;
     PairingSession::Clear();
 }
@@ -319,7 +348,17 @@ CHIP_ERROR PASESession::DeriveSecureSession(CryptoContext & session)
     AutoReleaseSymmetricKey<HkdfKeyHandle> hkdfKey(keystore);
 
     ReturnErrorOnFailure(mSpake2p.GetKeys(keystore, hkdfKey.KeyHandle()));
-    ReturnErrorOnFailure(session.InitFromSecret(keystore, hkdfKey.KeyHandle(), ByteSpan{} /* salt */,
+
+    ByteSpan salt{};
+#if CHIP_CRYPTO_PQC
+    if (mKyber != nullptr && mKyber->secretReady)
+    {
+        // HKDF-Extract(salt = ML-KEM shared secret, IKM = SPAKE2+ Ke) binds the session keys to both exchanges.
+        salt = ByteSpan(mKyber->sharedSecret.ConstBytes(), mKyber->sharedSecret.Length());
+        ChipLogProgress(SecureChannel, "[PQC] PASE: mixed " CHIP_PQC_KYBER_NAME " shared secret into session-key derivation");
+    }
+#endif
+    ReturnErrorOnFailure(session.InitFromSecret(keystore, hkdfKey.KeyHandle(), salt,
                                                 CryptoContext::SessionInfoType::kSessionEstablishment, mRole));
 
     return CHIP_NO_ERROR;
@@ -355,6 +394,10 @@ CHIP_ERROR PASESession::SendPBKDFParamRequest()
                                                            sizeof(PasscodeId),                  // passcodeId,
                                                            sizeof(uint8_t),                     // hasPBKDFParameters
                                                            SessionParameters::kEstimatedTLVSize // Session Parameters
+#if CHIP_CRYPTO_PQC
+                                                           ,
+                                                           kKyber_PublicKey_Length // initiatorKyberPubKey
+#endif
     );
 
     System::PacketBufferHandle req = System::PacketBufferHandle::New(max_msg_len);
@@ -375,6 +418,19 @@ CHIP_ERROR PASESession::SendPBKDFParamRequest()
 
     ReturnErrorOnFailure(EncodeSessionParameters(AsTlvContextTag(PBKDFParamRequestTags::kInitiatorSessionParams),
                                                  mLocalMRPConfig.Value(), tlvWriter));
+
+#if CHIP_CRYPTO_PQC
+    {
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: sending " CHIP_PQC_KYBER_NAME " initiator pubkey");
+        mKyber = chip::Platform::New<KyberState>();
+        VerifyOrReturnError(mKyber != nullptr, CHIP_ERROR_NO_MEMORY);
+        KyberPublicKey kyberPub;
+        ReturnErrorOnFailure(mKyber->keypair.Initialize());
+        ReturnErrorOnFailure(mKyber->keypair.Pubkey(kyberPub));
+        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(PBKDFParamRequestTags::kInitiatorKyberPubKey),
+                                                kyberPub.ConstBytes(), static_cast<uint32_t>(kyberPub.Length())));
+    }
+#endif
 
     ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriter.Finalize(&req));
@@ -413,6 +469,10 @@ CHIP_ERROR PASESession::HandlePBKDFParamRequest(System::PacketBufferHandle && ms
 
     ChipLogDetail(SecureChannel, "Received PBKDF param request");
 
+#if CHIP_CASE_BENCHMARK
+    MatterPaseBenchmarkOnResponderStart();
+#endif // CHIP_CASE_BENCHMARK
+
     SuccessOrExit(err = mCommissioningHash.AddData(ByteSpan{ msg->Start(), msg->DataLength() }));
 
     tlvReader.Init(std::move(msg));
@@ -437,6 +497,25 @@ CHIP_ERROR PASESession::HandlePBKDFParamRequest(System::PacketBufferHandle && ms
     SuccessOrExit(err = tlvReader.Get(hasPBKDFParameters));
 
     err = ReadSessionParamsIfPresent(AsTlvContextTag(PBKDFParamRequestTags::kInitiatorSessionParams), tlvReader);
+
+#if CHIP_CRYPTO_PQC
+    if (err == CHIP_NO_ERROR && tlvReader.GetTag() == AsTlvContextTag(PBKDFParamRequestTags::kInitiatorKyberPubKey))
+    {
+        ByteSpan kyberPub;
+        SuccessOrExit(err = tlvReader.Get(kyberPub));
+        VerifyOrExit(kyberPub.size() == kKyber_PublicKey_Length, err = CHIP_ERROR_INVALID_TLV_ELEMENT);
+        mKyber = chip::Platform::New<KyberState>();
+        VerifyOrExit(mKyber != nullptr, err = CHIP_ERROR_NO_MEMORY);
+        SuccessOrExit(err = mKyber->remotePubKey.SetBytes(kyberPub.data(), kyberPub.size()));
+        mKyber->remotePubKeyValid = true;
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: peer (initiator) " CHIP_PQC_KYBER_NAME " pubkey received");
+        err = tlvReader.Next();
+    }
+    else
+    {
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamRequest: peer sent no " CHIP_PQC_KYBER_NAME " pubkey; classical-only PASE");
+    }
+#endif
 
     // Future-proofing: CHIP_NO_ERROR will be returned by Next() within ReadSessionParamsIfPresent() if we have additional
     // non-parsed TLV Elements, which could happen in the future if additional elements are added to the specification.
@@ -476,6 +555,10 @@ CHIP_ERROR PASESession::SendPBKDFParamResponse(ByteSpan initiatorRandom, bool in
                                     sizeof(uint16_t),                                           // responderSessionId
                                     TLV::EstimateStructOverhead(sizeof(uint32_t), mSaltLength), // pbkdf_parameters
                                     SessionParameters::kEstimatedTLVSize                        // Session Parameters
+#if CHIP_CRYPTO_PQC
+                                    ,
+                                    kKyber_Ciphertext_Length // kyberCiphertext
+#endif
         );
 
     System::PacketBufferHandle resp = System::PacketBufferHandle::New(max_msg_len);
@@ -506,6 +589,19 @@ CHIP_ERROR PASESession::SendPBKDFParamResponse(ByteSpan initiatorRandom, bool in
     ReturnErrorOnFailure(EncodeSessionParameters(AsTlvContextTag(PBKDFParamResponseTags::kResponderSessionParams),
                                                  mLocalMRPConfig.Value(), tlvWriter));
 
+#if CHIP_CRYPTO_PQC
+    if (mKyber != nullptr && mKyber->remotePubKeyValid)
+    {
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: encapsulating to initiator's " CHIP_PQC_KYBER_NAME " pubkey");
+        uint8_t kyberCiphertext[kKyber_Ciphertext_Length];
+        ReturnErrorOnFailure(
+            mKyber->keypair.Encapsulate(mKyber->remotePubKey, kyberCiphertext, sizeof(kyberCiphertext), mKyber->sharedSecret));
+        mKyber->secretReady = true;
+        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(PBKDFParamResponseTags::kKyberCiphertext), kyberCiphertext,
+                                                sizeof(kyberCiphertext)));
+    }
+#endif
+
     ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriter.Finalize(&resp));
 
@@ -513,6 +609,9 @@ CHIP_ERROR PASESession::SendPBKDFParamResponse(ByteSpan initiatorRandom, bool in
     ReturnErrorOnFailure(mCommissioningHash.AddData(ByteSpan{ resp->Start(), resp->DataLength() }));
     ReturnErrorOnFailure(SetupSpake2p());
 
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkMark("tx_pbkdf_resp");
+#endif
     ReturnErrorOnFailure(mExchangeCtxt.Value()->SendMessage(MsgType::PBKDFParamResponse, std::move(resp),
                                                             SendFlags(SendMessageFlags::kExpectResponse)));
     ChipLogDetail(SecureChannel, "Sent PBKDF param response");
@@ -594,6 +693,23 @@ CHIP_ERROR PASESession::HandlePBKDFParamResponse(System::PacketBufferHandle && m
         VerifyOrExit(err == CHIP_END_OF_TLV || err == CHIP_NO_ERROR, /* No Action */);
     }
 
+#if CHIP_CRYPTO_PQC
+    if (err == CHIP_NO_ERROR && tlvReader.GetTag() == AsTlvContextTag(PBKDFParamResponseTags::kKyberCiphertext))
+    {
+        ByteSpan kyberCiphertext;
+        SuccessOrExit(err = tlvReader.Get(kyberCiphertext));
+        VerifyOrExit(kyberCiphertext.size() == kKyber_Ciphertext_Length, err = CHIP_ERROR_INVALID_TLV_ELEMENT);
+        VerifyOrExit(mKyber != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: decapsulating " CHIP_PQC_KYBER_NAME " ciphertext from responder");
+        SuccessOrExit(err = mKyber->keypair.Decapsulate(kyberCiphertext.data(), kyberCiphertext.size(), mKyber->sharedSecret));
+        mKyber->secretReady = true;
+    }
+    else
+    {
+        ChipLogProgress(SecureChannel, "[PQC] PASE PBKDFParamResponse: no " CHIP_PQC_KYBER_NAME " ciphertext from peer; classical-only PASE");
+    }
+#endif
+
     // ExitContainer() acts as a safeguard to ensure that the received encoded message is properly terminated with an EndOfContainer
     // TLV element. It is called as an extra validation step to enforce input data structure integrity. Without it, the message may
     // still parse correctly, but malformed or incomplete data might go undetected.
@@ -655,6 +771,9 @@ CHIP_ERROR PASESession::SendMsg1()
 CHIP_ERROR PASESession::HandleMsg1_and_SendMsg2(System::PacketBufferHandle && msg1)
 {
     MATTER_TRACE_SCOPE("HandleMsg1_and_SendMsg2", "PASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkMark("rx_pake1");
+#endif
     CHIP_ERROR err = CHIP_NO_ERROR;
 
     uint8_t Y[kMAX_Point_Length];
@@ -707,6 +826,9 @@ CHIP_ERROR PASESession::HandleMsg1_and_SendMsg2(System::PacketBufferHandle && ms
         SuccessOrExit(err = tlvWriter.EndContainer(outerContainerType));
         SuccessOrExit(err = tlvWriter.Finalize(&msg2));
 
+#if CHIP_CASE_BENCHMARK
+        MatterBenchmarkMark("tx_pake2");
+#endif
         err =
             mExchangeCtxt.Value()->SendMessage(MsgType::PASE_Pake2, std::move(msg2), SendFlags(SendMessageFlags::kExpectResponse));
         SuccessOrExit(err);
@@ -807,6 +929,9 @@ exit:
 CHIP_ERROR PASESession::HandleMsg3(System::PacketBufferHandle && msg)
 {
     MATTER_TRACE_SCOPE("HandleMsg3", "PASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkMark("rx_pake3");
+#endif
     CHIP_ERROR err = CHIP_NO_ERROR;
 
     ChipLogDetail(SecureChannel, "Received spake2p msg3");
@@ -839,6 +964,11 @@ CHIP_ERROR PASESession::HandleMsg3(System::PacketBufferHandle && msg)
 
     // Send confirmation to peer that we succeeded so they can start using the session.
     SendStatusReport(mExchangeCtxt, kProtocolCodeSuccess);
+
+#if CHIP_CASE_BENCHMARK
+    // Before Finish(): the delegate may release the session, and Clear() would then abort the benchmark.
+    MatterPaseBenchmarkOnResponderSessionEstablished();
+#endif // CHIP_CASE_BENCHMARK
 
     Finish();
 exit:

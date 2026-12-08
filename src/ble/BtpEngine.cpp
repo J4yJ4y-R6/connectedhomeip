@@ -300,8 +300,20 @@ CHIP_ERROR BtpEngine::HandleCharacteristicReceived(System::PacketBufferHandle &&
 
         data->ConsumeHead(static_cast<uint16_t>(startReader.OctetsRead()));
 
-        // Create a new buffer for use as the Rx re-assembly area.
-        mRxBuf = System::PacketBufferHandle::New(System::PacketBuffer::kMaxSize);
+        // Create a new buffer for use as the Rx re-assembly area. Sized to the announced message
+        // length plus one fragment (last-fragment padding, trimmed below), not kMaxSize: with
+        // right-sized PBUF_RAM (ESP32) every BLE message otherwise mallocs the full PQC-sized
+        // buffer (~8 KB) even for a 65-byte command, which fragments a ~20 KB heap. Oversized or
+        // lying lengths still hit the HasChainedBuffer / MISSING_DATA checks.
+        {
+            const size_t rxBufSize = std::min(static_cast<size_t>(System::PacketBuffer::kMaxSize),
+                                              static_cast<size_t>(mRxLength) + mRxFragmentSize);
+            mRxBuf                 = System::PacketBufferHandle::New(rxBufSize);
+            if (mRxBuf.IsNull())
+            {
+                ChipLogError(Ble, "BTP rx: cannot allocate %u B reassembly buffer", static_cast<unsigned>(rxBufSize));
+            }
+        }
 
         VerifyOrExit(!mRxBuf.IsNull(), err = CHIP_ERROR_NO_MEMORY);
 

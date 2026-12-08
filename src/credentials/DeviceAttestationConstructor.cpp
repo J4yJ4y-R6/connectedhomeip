@@ -220,7 +220,7 @@ CHIP_ERROR ConstructNOCSRElements(const ByteSpan & csr, const ByteSpan & csrNonc
     ReturnErrorOnFailure(tlvWriter.Finalize());
     nocsrElements = nocsrElements.SubSpan(0, tlvWriter.GetLengthWritten());
 
-    VerifyOrReturnError(nocsrElements.size() <= Credentials::kMaxRspLen, CHIP_ERROR_MESSAGE_TOO_LONG);
+    VerifyOrReturnError(nocsrElements.size() <= Credentials::kMaxNOCSRElementsLength, CHIP_ERROR_MESSAGE_TOO_LONG);
 
     return CHIP_NO_ERROR;
 }

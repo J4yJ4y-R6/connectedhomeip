@@ -45,3 +45,6 @@
  *
  */
 #define CHIP_IM_MAX_NUM_SUBSCRIPTIONS 45
+
+// PQC debugging: print errors as "Error CHIP:0x0000000B" instead of a bare "b".
+#define CHIP_CONFIG_ERROR_FORMAT_AS_STRING 1

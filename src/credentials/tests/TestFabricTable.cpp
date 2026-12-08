@@ -49,6 +49,13 @@
 using namespace chip;
 using namespace chip::Credentials;
 
+// Hybrid PQC: every keystore-committed operational key also persists its ML-DSA seed (f/<idx>/oq).
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+constexpr size_t kPqcSeedKeysPerFabric = 1;
+#else
+constexpr size_t kPqcSeedKeysPerFabric = 0;
+#endif
+
 namespace {
 
 class ScopedFabricTable
@@ -967,7 +974,7 @@ TEST_F(TestFabricTable, TestBasicAddNocUpdateNocFlow)
         EXPECT_EQ(fabricTable.FabricCount(), 2);
 
         EXPECT_EQ(storage.GetNumKeys(),
-                  (numStorageAfterFirstAdd + 5)); // 3 opcerts + fabric metadata + 1 operational key
+                  (numStorageAfterFirstAdd + 5 + kPqcSeedKeysPerFabric)); // 3 opcerts + fabric metadata + 1 operational key
 
         // Next fabric index has been updated.
         {
@@ -1342,7 +1349,7 @@ TEST_F(TestFabricTable, TestAddMultipleSameRootDifferentFabricId)
         EXPECT_FALSE(fabricInfo->ShouldAdvertiseIdentity());
     }
     size_t numStorageKeysAfterFirstAdd = storage.GetNumKeys();
-    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u); // Metadata, index, 3 certs, 1 opkey, last known good time
+    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u + kPqcSeedKeysPerFabric); // Metadata, index, 3 certs, 1 opkey, last known good time
 
     // Second scope: add FabricID 2222, node ID 66, same root as first
     {
@@ -1387,7 +1394,7 @@ TEST_F(TestFabricTable, TestAddMultipleSameRootDifferentFabricId)
         EXPECT_TRUE(fabricInfo->ShouldAdvertiseIdentity());
     }
     size_t numStorageKeysAfterSecondAdd = storage.GetNumKeys();
-    EXPECT_EQ(numStorageKeysAfterSecondAdd, (numStorageKeysAfterFirstAdd + 5)); // Add 3 certs, 1 metadata, 1 opkey
+    EXPECT_EQ(numStorageKeysAfterSecondAdd, (numStorageKeysAfterFirstAdd + 5 + kPqcSeedKeysPerFabric)); // Add 3 certs, 1 metadata, 1 opkey
 }
 
 TEST_F(TestFabricTable, TestAddMultipleSameFabricIdDifferentRoot)
@@ -1447,7 +1454,7 @@ TEST_F(TestFabricTable, TestAddMultipleSameFabricIdDifferentRoot)
         EXPECT_EQ(fabricInfo->GetFabricLabel().size(), 0u);
     }
     size_t numStorageKeysAfterFirstAdd = storage.GetNumKeys();
-    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u); // Metadata, index, 3 certs, 1 opkey, last known good time
+    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u + kPqcSeedKeysPerFabric); // Metadata, index, 3 certs, 1 opkey, last known good time
 
     // Second scope: add FabricID 1111, node ID 66, different root from first
     {
@@ -1484,7 +1491,7 @@ TEST_F(TestFabricTable, TestAddMultipleSameFabricIdDifferentRoot)
         EXPECT_EQ(fabricInfo->GetFabricLabel().size(), 0u);
     }
     size_t numStorageKeysAfterSecondAdd = storage.GetNumKeys();
-    EXPECT_EQ(numStorageKeysAfterSecondAdd, (numStorageKeysAfterFirstAdd + 5)); // Add 3 certs, 1 metadata, 1 opkey
+    EXPECT_EQ(numStorageKeysAfterSecondAdd, (numStorageKeysAfterFirstAdd + 5 + kPqcSeedKeysPerFabric)); // Add 3 certs, 1 metadata, 1 opkey
 }
 
 TEST_F(TestFabricTable, TestPersistence)
@@ -1674,7 +1681,7 @@ TEST_F(TestFabricTable, TestPersistence)
     // Global: Last known good time + fabric index = 2
     // Fabric 1111: Metadata, 1 opkey, RCAC/ICAC/NOC = 5
     // Fabric 2222: Metadata, 1 opkey, RCAC/NOC = 4
-    EXPECT_EQ(storage.GetNumKeys(), (2u + 5u + 4u));
+    EXPECT_EQ(storage.GetNumKeys(), (2u + 5u + 4u + 2 * kPqcSeedKeysPerFabric));
 
     // Second scope: Validate that a fresh FabricTable loads the previously committed fabrics on Init.
     {
@@ -1937,7 +1944,7 @@ TEST_F(TestFabricTable, TestAddNocFailSafe)
         EXPECT_EQ(fabricTable.FabricCount(), 1);
 
         EXPECT_EQ(storage.GetNumKeys(),
-                  (numStorageAfterRevert + 5)); // 3 opcerts + fabric metadata + 1 operational key
+                  (numStorageAfterRevert + 5 + kPqcSeedKeysPerFabric)); // 3 opcerts + fabric metadata + 1 operational key
 
         // Validate contents
         const auto * fabricInfo = fabricTable.FindFabricWithIndex(1);
@@ -2078,7 +2085,7 @@ TEST_F(TestFabricTable, TestUpdateNocFailSafe)
         EXPECT_EQ(fabricTable.FabricCount(), 1);
 
         EXPECT_EQ(storage.GetNumKeys(),
-                  (numStorageKeysAtStart + 6)); // 3 opcerts + fabric metadata + 1 operational key + LKGT + fabric index
+                  (numStorageKeysAtStart + 6 + kPqcSeedKeysPerFabric)); // 3 opcerts + fabric metadata + 1 operational key + LKGT + fabric index
 
         // Validate contents
         const auto * fabricInfo = fabricTable.FindFabricWithIndex(1);
@@ -2445,7 +2452,7 @@ TEST_F(TestFabricTable, TestFabricLabelChange)
         EXPECT_EQ(fabricInfo->GetFabricLabel().size(), 0u);
     }
     size_t numStorageKeysAfterFirstAdd = storage.GetNumKeys();
-    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u); // Metadata, index, 3 certs, 1 opkey, last known good time
+    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u + kPqcSeedKeysPerFabric); // Metadata, index, 3 certs, 1 opkey, last known good time
 
     // Second scope: set FabricLabel to "acme fabric", make sure it cannot be reverted
     {
@@ -2723,7 +2730,7 @@ TEST_F(TestFabricTable, TestAddNocRootCollision)
         EXPECT_TRUE(rootPublicKeyOfFabric.Matches(rcacPublicKey));
     }
     size_t numStorageKeysAfterFirstAdd = storage.GetNumKeys();
-    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u); // Metadata, index, 3 certs, 1 opkey, last known good time
+    EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u + kPqcSeedKeysPerFabric); // Metadata, index, 3 certs, 1 opkey, last known good time
 
     // Second scope: add FabricID 1111, node ID 55 *again* --> Collision of Root/FabricID with existing
     {
@@ -2818,7 +2825,7 @@ TEST_F(TestFabricTable, TestAddNocRootCollision)
     }
     size_t numStorageKeysAfterSecondAdd = storage.GetNumKeys();
 
-    EXPECT_EQ(numStorageKeysAfterSecondAdd, (numStorageKeysAfterFirstAdd + 5)); // Metadata, 3 certs, 1 opkey
+    EXPECT_EQ(numStorageKeysAfterSecondAdd, (numStorageKeysAfterFirstAdd + 5 + kPqcSeedKeysPerFabric)); // Metadata, 3 certs, 1 opkey
 }
 
 TEST_F(TestFabricTable, TestInvalidChaining)
@@ -3077,7 +3084,7 @@ TEST_F(TestFabricTable, TestCommitMarker)
         }
         numStorageKeysAfterFirstAdd = storage.GetNumKeys();
 
-        EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u); // Metadata, index, 3 certs, 1 opkey, last known good time
+        EXPECT_EQ(numStorageKeysAfterFirstAdd, 7u + kPqcSeedKeysPerFabric); // Metadata, index, 3 certs, 1 opkey, last known good time
 
         // The following test requires test methods not available on all builds.
         // TODO: Debug why some CI jobs don't set it properly.

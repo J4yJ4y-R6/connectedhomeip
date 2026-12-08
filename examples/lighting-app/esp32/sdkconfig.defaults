@@ -29,7 +29,7 @@ CONFIG_BT_NIMBLE_ENABLE_CONN_REATTEMPT=n
 CONFIG_LWIP_IPV6_AUTOCONFIG=y
 
 #enable debug shell
-CONFIG_ENABLE_CHIP_SHELL=y
+CONFIG_ENABLE_CHIP_SHELL=n
 
 # Use a custom partition table
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -60,3 +60,57 @@ CONFIG_LWIP_IPV6_NUM_ADDRESSES=6
 
 # Enable OTA Requestor
 CONFIG_ENABLE_OTA_REQUESTOR=y
+
+# PQC: CASE messages grow to ~1 KB (Sigma1), ~6.6-7.5 KB (Sigma3/Sigma2, measured at ML-KEM-512/ML-DSA-44)
+# Expand mbedTLS TLS record buffers to match the 16KB PacketBuffer cap
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384
+
+# ML-KEM (mlkem-opt) and ML-DSA (mldsa-native REDUCE_RAM, ML-DSA-44 sign ~20KB)
+# both run inline on the CHIP task (see CHIPCryptoPALPQC.cpp). Sized at boot so
+# CASE needs no large allocation; trim using the CASE benchmark's CHIP stack
+# high-water mark.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_CHIP_TASK_STACK_SIZE=28672
+
+# PQC: a hybrid CASE Sigma2/3 is ~6.6-7.5 KB at ML-KEM-512/ML-DSA-44 (hybrid NOC ~4.1 KB + ML-DSA sig),
+# far beyond the ~1.5KB lwIP pbuf pool buffer.
+# Switch CHIP PacketBuffers to heap-backed PBUF_RAM (maps to
+# CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM via src/platform/ESP32/SystemPlatformConfig.h)
+# so CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX applies.
+CONFIG_USE_LWIP_PBUF_RAM_PACKETBUFFER=y
+
+# PQC: those CASE datagrams exceed the link MTU and arrive fragmented; lwIP drops
+# fragments unless reassembly is compiled in (both default to n).
+CONFIG_LWIP_IP6_REASSEMBLY=y
+CONFIG_LWIP_IP4_REASSEMBLY=y
+# PQC: cap pbufs held by incomplete IP reassemblies (~1.6 KB each, kept up to 3 s when Wi-Fi
+# drops a fragment). 10 still fits one 6.6 KB Sigma3 (5 fragments); lwIP drops the oldest when full.
+CONFIG_LWIP_IP_REASS_MAX_PBUFS=10
+
+# CASE benchmark: per-task FreeRTOS CPU run-time stats (used only when built
+# with MATTERBENCH_CASE_INSTRUMENTATION=TRUE)
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+
+# Benchmark build: match measure-esp (-O2, silent asserts, errors only).
+# MEASURE_* lines use measure_printf and are unaffected by the log level.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_LOG_DEFAULT_LEVEL_ERROR=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# esp-matter optimizations (docs.espressif.com/projects/esp-matter/en/release-v1.4/esp32/optimizations.html)
+# NEWLIB_NANO_FORMAT skipped: CaseBenchmarkHooks prints MEASURE_TIME with %lld.
+# BLE options (1 conn, central/observer off) skipped: broke BLE commissioning (ATT error 0x0e on first BTP write).
+CONFIG_EVENT_LOGGING_CRIT_BUFFER_SIZE=1024
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+
+# PQC: each static Wi-Fi RX buffer is ~1.6 KB of heap held from boot; 6 (default 10)
+# returns ~6.4 KB to the hybrid CASE peak. RX_BA_WIN (6) stays <= this count.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+
+# PQC: chip-tool resends ~7 KB fragmented CASE messages after this interval; at 300 ms duplicates pile up
+# in the ESP32 heap (6.6 KB flatten each) and cause NO_MEMORY. 1 s only costs time when a message is lost.
+CONFIG_MRP_LOCAL_ACTIVE_RETRY_INTERVAL_FOR_WIFI_ETHERNET=1000

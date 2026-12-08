@@ -246,6 +246,21 @@ CHIP_ERROR VerifyCertSignature(const ChipCertificateData & cert, const ChipCerti
     ReturnErrorOnFailure(
         signerPublicKey.ECDSA_validate_hash_signature(cert.mTBSHash, chip::Crypto::kSHA256_Hash_Length, signature));
 
+#if CHIP_PQC_NOC_ALTSIG
+    // Hybrid PQC: once an issuer has an ML-DSA key, everything it signs MUST carry a valid
+    // ML-DSA alt-signature (fail closed). The trust anchor (RCAC) fixes per fabric whether the
+    // chain is hybrid, so a classical-only cert cannot be substituted under a hybrid root.
+    if (signer.mCertFlags.Has(CertFlags::kAltPublicKeyPresent))
+    {
+        VerifyOrReturnError(cert.mCertFlags.Has(CertFlags::kAltSignaturePresent) &&
+                                cert.mCertFlags.Has(CertFlags::kAltTBSHashPresent),
+                            CHIP_ERROR_INVALID_SIGNATURE);
+        ReturnErrorOnFailure(Crypto::DilithiumKeypair::VerifyRaw(signer.mAltPublicKey.data(), signer.mAltPublicKey.size(),
+                                                                 cert.mAltTBSHash, sizeof(cert.mAltTBSHash),
+                                                                 cert.mAltSignature.data(), cert.mAltSignature.size()));
+    }
+#endif
+
     return CHIP_NO_ERROR;
 }
 
@@ -483,6 +498,10 @@ void ChipCertificateData::Clear()
     mSignature = P256ECDSASignatureSpan();
 
     memset(mTBSHash, 0, sizeof(mTBSHash));
+
+    mAltPublicKey = ByteSpan();
+    mAltSignature = ByteSpan();
+    memset(mAltTBSHash, 0, sizeof(mAltTBSHash));
 }
 
 bool ChipCertificateData::IsEqual(const ChipCertificateData & other) const

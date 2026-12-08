@@ -161,6 +161,10 @@ void FabricInfo::operator=(FabricInfo && other)
     mHasExternallyOwnedOperationalKey       = other.mHasExternallyOwnedOperationalKey;
     other.mOperationalKey                   = nullptr;
     other.mHasExternallyOwnedOperationalKey = false;
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    mOperationalAltKey       = other.mOperationalAltKey; // non-owning
+    other.mOperationalAltKey = nullptr;
+#endif
 
     other.Reset();
 }
@@ -387,20 +391,24 @@ CHIP_ERROR FabricInfo::FetchRootPubkey(Crypto::P256PublicKey & outPublicKey) con
 
 CHIP_ERROR FabricTable::VerifyCredentials(FabricIndex fabricIndex, ByteSpan noc, ByteSpan icac, ValidationContext & context,
                                           CompressedFabricId & outCompressedFabricId, FabricId & outFabricId, NodeId & outNodeId,
-                                          Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey) const
+                                          Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey,
+                                          ByteSpan * outNocAltPublicKey) const
 {
     MATTER_TRACE_SCOPE("VerifyCredentials", "Fabric");
     assertChipStackLockedByCurrentThread();
-    uint8_t rootCertBuf[kMaxCHIPCertLength];
-    MutableByteSpan rootCertSpan{ rootCertBuf };
+    // Heap, not stack: under PQC a cert is ~4 KB and this runs on the (ESP32) CHIP task stack.
+    Platform::ScopedMemoryBuffer<uint8_t> rootCertBuf;
+    VerifyOrReturnError(rootCertBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
+    MutableByteSpan rootCertSpan{ rootCertBuf.Get(), kMaxCHIPCertLength };
     ReturnErrorOnFailure(FetchRootCert(fabricIndex, rootCertSpan));
     return VerifyCredentials(noc, icac, rootCertSpan, context, outCompressedFabricId, outFabricId, outNodeId, outNocPubkey,
-                             outRootPublicKey);
+                             outRootPublicKey, outNocAltPublicKey);
 }
 
 CHIP_ERROR FabricTable::VerifyCredentials(ByteSpan noc, ByteSpan icac, ByteSpan rcac, ValidationContext & context,
                                           CompressedFabricId & outCompressedFabricId, FabricId & outFabricId, NodeId & outNodeId,
-                                          Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey)
+                                          Crypto::P256PublicKey & outNocPubkey, Crypto::P256PublicKey * outRootPublicKey,
+                                          ByteSpan * outNocAltPublicKey)
 {
     // TODO - Optimize credentials verification logic
     //        The certificate chain construction and verification is a compute and memory intensive operation.
@@ -481,6 +489,13 @@ CHIP_ERROR FabricTable::VerifyCredentials(ByteSpan noc, ByteSpan icac, ByteSpan 
     }
 
     outNocPubkey = certificates.GetLastCert()->mPublicKey;
+
+    if (outNocAltPublicKey != nullptr)
+    {
+        // FindValidCert() above already enforced ML-DSA alt-signatures on every link below a hybrid root.
+        const bool hybridRoot = certificates.GetCertSet()[0].mCertFlags.Has(CertFlags::kAltPublicKeyPresent);
+        *outNocAltPublicKey   = hybridRoot ? certificates.GetLastCert()->mAltPublicKey : ByteSpan();
+    }
 
     return CHIP_NO_ERROR;
 }
@@ -671,8 +686,8 @@ CHIP_ERROR FabricTable::FetchRootPubkey(FabricIndex fabricIndex, Crypto::P256Pub
 
 CHIP_ERROR FabricTable::FetchCATs(const FabricIndex fabricIndex, CATValues & cats) const
 {
-    uint8_t nocBuf[Credentials::kMaxCHIPCertLength];
-    MutableByteSpan nocSpan{ nocBuf };
+    CertBuffer<> nocBuf;
+    MutableByteSpan nocSpan = nocBuf.Span();
     ReturnErrorOnFailure(FetchNOCCert(fabricIndex, nocSpan));
     ReturnErrorOnFailure(ExtractCATsFromOpCert(nocSpan, cats));
     return CHIP_NO_ERROR;
@@ -699,10 +714,10 @@ CHIP_ERROR FabricTable::LoadFromStorage(FabricInfo * fabric, FabricIndex newFabr
     VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
     VerifyOrReturnError(!fabric->IsInitialized(), CHIP_ERROR_INCORRECT_STATE);
 
-    uint8_t nocBuf[kMaxCHIPCertLength];
-    MutableByteSpan nocSpan{ nocBuf };
-    uint8_t rcacBuf[kMaxCHIPCertLength];
-    MutableByteSpan rcacSpan{ rcacBuf };
+    CertBuffer<> nocBuf;
+    MutableByteSpan nocSpan = nocBuf.Span();
+    CertBuffer<> rcacBuf;
+    MutableByteSpan rcacSpan = rcacBuf.Span();
 
     CHIP_ERROR err = FetchNOCCert(newFabricIndex, nocSpan);
     if (err == CHIP_NO_ERROR)
@@ -1253,16 +1268,16 @@ CHIP_ERROR FabricTable::SetLastKnownGoodChipEpochTime(System::Clock::Seconds32 l
             continue;
         }
         {
-            uint8_t rcacBuf[kMaxCHIPCertLength];
-            MutableByteSpan rcacSpan{ rcacBuf };
+            CertBuffer<> rcacBuf;
+            MutableByteSpan rcacSpan = rcacBuf.Span();
             SuccessOrExit(err = FetchRootCert(fabric.GetFabricIndex(), rcacSpan));
             chip::System::Clock::Seconds32 rcacNotBefore;
             SuccessOrExit(err = Credentials::ExtractNotBeforeFromChipCert(rcacSpan, rcacNotBefore));
             latestNotBefore = rcacNotBefore > latestNotBefore ? rcacNotBefore : latestNotBefore;
         }
         {
-            uint8_t icacBuf[kMaxCHIPCertLength];
-            MutableByteSpan icacSpan{ icacBuf };
+            CertBuffer<> icacBuf;
+            MutableByteSpan icacSpan = icacBuf.Span();
             SuccessOrExit(err = FetchICACert(fabric.GetFabricIndex(), icacSpan));
             if (!icacSpan.empty())
             {
@@ -1272,8 +1287,8 @@ CHIP_ERROR FabricTable::SetLastKnownGoodChipEpochTime(System::Clock::Seconds32 l
             }
         }
         {
-            uint8_t nocBuf[kMaxCHIPCertLength];
-            MutableByteSpan nocSpan{ nocBuf };
+            CertBuffer<> nocBuf;
+            MutableByteSpan nocSpan = nocBuf.Span();
             SuccessOrExit(err = FetchNOCCert(fabric.GetFabricIndex(), nocSpan));
             chip::System::Clock::Seconds32 nocNotBefore;
             ReturnErrorOnFailure(Credentials::ExtractNotBeforeFromChipCert(nocSpan, nocNotBefore));
@@ -1543,6 +1558,41 @@ CHIP_ERROR FabricTable::SignWithOpKeypair(FabricIndex fabricIndex, ByteSpan mess
     return CHIP_ERROR_KEY_NOT_FOUND;
 }
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+CHIP_ERROR FabricTable::SignWithOpAltKeypair(FabricIndex fabricIndex, ByteSpan message,
+                                             Crypto::DilithiumSignature & outSignature) const
+{
+    const FabricInfo * fabricInfo = FindFabricWithIndex(fabricIndex);
+    VerifyOrReturnError(fabricInfo != nullptr, CHIP_ERROR_KEY_NOT_FOUND);
+
+    // Same precedence as SignWithOpKeypair: a key injected into FabricInfo wins over the keystore.
+    if (fabricInfo->mOperationalAltKey != nullptr)
+    {
+        return fabricInfo->mOperationalAltKey->Sign(message.data(), message.size(), outSignature);
+    }
+    if (!fabricInfo->HasOperationalKey() && mOperationalKeystore != nullptr)
+    {
+        return mOperationalKeystore->SignWithOpAltKeypair(fabricIndex, message, outSignature);
+    }
+
+    return CHIP_ERROR_KEY_NOT_FOUND;
+}
+
+CHIP_ERROR FabricTable::SetExternallyOwnedOperationalAltKeypair(FabricIndex fabricIndex, const Crypto::DilithiumKeypair * keypair)
+{
+    FabricInfo * fabricInfo = GetMutableFabricByIndex(fabricIndex);
+    VerifyOrReturnError(fabricInfo != nullptr, CHIP_ERROR_INVALID_FABRIC_INDEX);
+    fabricInfo->mOperationalAltKey = keypair;
+    return CHIP_NO_ERROR;
+}
+
+CHIP_ERROR FabricTable::GetPendingOperationalAltPublicKey(Crypto::DilithiumPublicKey & outPublicKey) const
+{
+    VerifyOrReturnError(mOperationalKeystore != nullptr, CHIP_ERROR_NOT_IMPLEMENTED);
+    return mOperationalKeystore->GetPendingOpAltPublicKey(outPublicKey);
+}
+#endif
+
 bool FabricTable::HasPendingOperationalKey(bool & outIsPendingKeyForUpdateNoc) const
 {
     // We can only manage commissionable pending fail-safe state if we have a keystore
@@ -1669,8 +1719,8 @@ CHIP_ERROR FabricTable::FindExistingFabricByNocChaining(FabricIndex pendingFabri
     // Try to find the root public key from the current existing fabric
     Crypto::P256PublicKey candidateRootKey;
     {
-        uint8_t tempRcac[kMaxCHIPCertLength];
-        MutableByteSpan tempRcacSpan{ tempRcac };
+        CertBuffer<> tempRcac;
+        MutableByteSpan tempRcacSpan = tempRcac.Span();
         Credentials::P256PublicKeySpan publicKeySpan;
         ReturnErrorOnFailure(FetchRootCert(pendingFabricIndex, tempRcacSpan));
         ReturnErrorOnFailure(ExtractPublicKeyFromChipCert(tempRcacSpan, publicKeySpan));
@@ -1800,8 +1850,8 @@ CHIP_ERROR FabricTable::UpdatePendingFabricCommon(FabricIndex fabricIndex, const
     // Cannot have a VVSC already if ICAC is provided.
     if (!icac.empty())
     {
-        uint8_t vvscBuffer[kMaxCHIPCertLength];
-        MutableByteSpan vvscSpan{ vvscBuffer };
+        CertBuffer<> vvscBuffer;
+        MutableByteSpan vvscSpan = vvscBuffer.Span();
 
         CHIP_ERROR err = mOpCertStore->GetVidVerificationElement(
             fabricIndex, OperationalCertificateStore::VidVerificationElement::kVvsc, vvscSpan);

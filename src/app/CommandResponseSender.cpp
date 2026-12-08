@@ -18,6 +18,7 @@
 #include "CommandResponseSender.h"
 #include "InteractionModelEngine.h"
 #include "messaging/ExchangeContext.h"
+#include <crypto/CryptoBuildConfig.h>
 
 namespace chip {
 namespace app {
@@ -239,7 +240,15 @@ size_t CommandResponseSender::GetCommandResponseMaxBufferSize()
         return kMaxLargeSecureSduLengthBytes;
     }
 
+#if CHIP_CRYPTO_PQC
+    // Under PQC kMaxSecureSduLengthBytes grows to the hybrid-CASE size (~8.6 KB), and this buffer
+    // is a real contiguous malloc per response on ESP32 PBUF_RAM. No command response needs that:
+    // the largest is CSRResponse (~1.7 KB with the ML-DSA public key in NOCSRElements).
+    static constexpr size_t kMaxPQCCommandResponseBytes = 2560;
+    return std::min(kMaxSecureSduLengthBytes, kMaxPQCCommandResponseBytes);
+#else
     return kMaxSecureSduLengthBytes;
+#endif
 }
 
 #if CHIP_WITH_NLFAULTINJECTION

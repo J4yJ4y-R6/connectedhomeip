@@ -1,0 +1,6 @@
+# Overlay for the TCP build (CASE over TCP). Use with:
+#   idf.py -B build-tcp -DSDKCONFIG=build-tcp/sdkconfig \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.tcp.defaults" ...
+CONFIG_ENABLE_TCP_TRANSPORT=y
+# Sigma2 ~7.3 KB + 4 B length prefix; PQC packet cap at K2/D2 is 8584
+CONFIG_MAX_LARGE_BUFFER_SIZE_BYTES=9000

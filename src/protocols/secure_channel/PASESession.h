@@ -30,6 +30,9 @@
 #if CHIP_CRYPTO_SPAKE2P_PSA
 #include <crypto/PSASpake2p.h>
 #endif
+#if CHIP_CRYPTO_PQC
+#include <crypto/CHIPCryptoPALPQC.h>
+#endif
 #include <lib/support/Base64.h>
 #include <messaging/ExchangeContext.h>
 #include <messaging/ExchangeDelegate.h>
@@ -233,6 +236,23 @@ private:
     uint32_t mIterationCount = 0;
     uint16_t mSaltLength     = 0;
     uint8_t * mSalt          = nullptr;
+
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC: initiator ships an ML-KEM pubkey in PBKDFParamRequest, responder answers with the
+    // ciphertext in PBKDFParamResponse. Both messages feed mCommissioningHash, so SPAKE2+ key confirmation
+    // authenticates them. The ML-KEM shared secret is used as HKDF salt in DeriveSecureSession.
+    // Heap-allocated per handshake: PASESession is embedded in the static Server, and the ML-KEM keypair
+    // + ciphertext + secret (~3.2 KB at ML-KEM-512, ~4.8 KB at ML-KEM-768) in .bss overflows ESP32 DRAM.
+    struct KyberState
+    {
+        Crypto::KyberKeypair keypair;
+        Crypto::KyberPublicKey remotePubKey;
+        Crypto::KyberSharedSecret sharedSecret;
+        bool remotePubKeyValid = false;
+        bool secretReady       = false;
+    };
+    KyberState * mKyber = nullptr;
+#endif
 
     struct Spake2pErrorMsg
     {

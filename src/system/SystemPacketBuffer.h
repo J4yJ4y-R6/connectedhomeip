@@ -42,6 +42,9 @@
 #include <lwip/mem.h>
 #include <lwip/memp.h>
 #include <lwip/pbuf.h>
+#if CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM && defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+#endif
 #endif // CHIP_SYSTEM_CONFIG_USE_LWIP
 
 namespace chip {
@@ -122,7 +125,13 @@ public:
      * The maximum size of a regular buffer an application can allocate with no protocol header reserve.
      */
 #if CHIP_SYSTEM_CONFIG_USE_LWIP
+#if CHIP_CRYPTO_PQC && CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM
+    // PBUF_POOL buffers top out at PBUF_POOL_BUFSIZE (~1.5 KB on ESP-IDF), which cannot hold a
+    // hybrid CASE Sigma2. PBUF_RAM allocations come from the heap, so the ceiling can be raised.
+    static constexpr size_t kMaxSizeWithoutReserve = CHIP_SYSTEM_CONFIG_PQC_PACKETBUFFER_CAPACITY_MAX;
+#else
     static constexpr size_t kMaxSizeWithoutReserve = LWIP_MEM_ALIGN_SIZE(PBUF_POOL_BUFSIZE);
+#endif
 #else
     static constexpr size_t kMaxSizeWithoutReserve = CHIP_SYSTEM_CONFIG_PACKETBUFFER_CAPACITY_MAX;
 #endif
@@ -179,6 +188,15 @@ public:
         else
             return LWIP_MEM_ALIGN_SIZE(memp_sizes[this->pool]) - kStructureSize;
 #elif CHIP_SYSTEM_CONFIG_PACKETBUFFER_LWIP_PBUF_RAM
+#if defined(ESP_PLATFORM)
+        // Right-sized PBUF_RAM (see PacketBufferHandle::New): struct and payload share one
+        // malloc block, whose size the ESP-IDF heap knows. Other pbufs (adopted from the netif)
+        // keep the old constant.
+        if (pbuf_get_allocsrc(this) == PBUF_TYPE_ALLOC_SRC_MASK_STD_HEAP)
+        {
+            return heap_caps_get_allocated_size(const_cast<PacketBuffer *>(this)) - kStructureSize;
+        }
+#endif
         return PacketBuffer::kMaxAllocSize;
 #else
 #error "Unimplemented PacketBuffer storage case"

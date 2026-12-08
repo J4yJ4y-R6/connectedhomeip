@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <controller/ExampleOperationalCredentialsIssuer.h>
 #include <credentials/CHIPCert.h>
+#include <credentials/DeviceAttestationConstructor.h>
 #include <lib/core/TLV.h>
 #include <lib/support/CHIPMem.h>
 #include <lib/support/CodeUtils.h>
@@ -34,6 +35,9 @@ constexpr char kOperationalCredentialsIssuerKeypairStorage[]             = "Exam
 constexpr char kOperationalCredentialsIntermediateIssuerKeypairStorage[] = "ExampleOpCredsICAKey";
 constexpr char kOperationalCredentialsRootCertificateStorage[]           = "ExampleCARootCert";
 constexpr char kOperationalCredentialsIntermediateCertificateStorage[]   = "ExampleCAIntermediateCert";
+#if CHIP_PQC_NOC_ALTSIG
+constexpr char kOperationalCredentialsIssuerAltSeedStorage[] = "ExampleOpCredsCAAltSeed";
+#endif
 
 using namespace Credentials;
 using namespace Crypto;
@@ -48,9 +52,31 @@ enum CertType : uint8_t
     kNoc  = 2
 };
 
+// Hybrid PQC inputs for one issued cert; empty/nullptr = classical cert.
+struct AltCertParams
+{
+#if CHIP_PQC_NOC_ALTSIG
+    ByteSpan subjectPublicKey;
+    const Crypto::DilithiumKeypair * issuerKeypair = nullptr;
+#endif
+};
+
+X509CertRequestParams MakeRequest(int64_t serialNumber, uint32_t now, uint32_t validity, const ChipDN & desiredDn,
+                                  const ChipDN & issuerDn, const Optional<FutureExtension> & futureExt, const AltCertParams & alt)
+{
+    X509CertRequestParams request = { serialNumber, now, now + validity, desiredDn, issuerDn, futureExt };
+#if CHIP_PQC_NOC_ALTSIG
+    request.AltSubjectPublicKey = alt.subjectPublicKey;
+    request.AltIssuerKeypair    = alt.issuerKeypair;
+#else
+    (void) alt;
+#endif
+    return request;
+}
+
 CHIP_ERROR IssueX509Cert(uint32_t now, uint32_t validity, ChipDN issuerDn, ChipDN desiredDn, CertType certType, bool maximizeSize,
                          const Crypto::P256PublicKey & subjectPublicKey, Crypto::P256Keypair & issuerKeypair,
-                         MutableByteSpan & outX509Cert)
+                         MutableByteSpan & outX509Cert, const AltCertParams & alt = AltCertParams())
 {
     constexpr size_t kDERCertFutureExtEncodingOverhead = 12;
     constexpr size_t kTLVCertFutureExtEncodingOverhead = kDERCertFutureExtEncodingOverhead + 5;
@@ -64,20 +90,21 @@ CHIP_ERROR IssueX509Cert(uint32_t now, uint32_t validity, ChipDN issuerDn, ChipD
 
     int64_t serialNumber = 1;
 
+    const Optional<FutureExtension> noFutureExt;
     switch (certType)
     {
     case CertType::kRcac: {
-        X509CertRequestParams rcacRequest = { serialNumber, now, now + validity, desiredDn, desiredDn };
+        X509CertRequestParams rcacRequest = MakeRequest(serialNumber, now, validity, desiredDn, desiredDn, noFutureExt, alt);
         ReturnErrorOnFailure(NewRootX509Cert(rcacRequest, issuerKeypair, derSpan));
         break;
     }
     case CertType::kIcac: {
-        X509CertRequestParams icacRequest = { serialNumber, now, now + validity, desiredDn, issuerDn };
+        X509CertRequestParams icacRequest = MakeRequest(serialNumber, now, validity, desiredDn, issuerDn, noFutureExt, alt);
         ReturnErrorOnFailure(NewICAX509Cert(icacRequest, subjectPublicKey, issuerKeypair, derSpan));
         break;
     }
     case CertType::kNoc: {
-        X509CertRequestParams nocRequest = { serialNumber, now, now + validity, desiredDn, issuerDn };
+        X509CertRequestParams nocRequest = MakeRequest(serialNumber, now, validity, desiredDn, issuerDn, noFutureExt, alt);
         ReturnErrorOnFailure(NewNodeOperationalX509Cert(nocRequest, subjectPublicKey, issuerKeypair, derSpan));
         break;
     }
@@ -121,17 +148,17 @@ CHIP_ERROR IssueX509Cert(uint32_t now, uint32_t validity, ChipDN issuerDn, ChipD
             switch (certType)
             {
             case CertType::kRcac: {
-                X509CertRequestParams rcacRequest = { serialNumber, now, now + validity, desiredDn, desiredDn, futureExt };
+                X509CertRequestParams rcacRequest = MakeRequest(serialNumber, now, validity, desiredDn, desiredDn, futureExt, alt);
                 ReturnErrorOnFailure(NewRootX509Cert(rcacRequest, issuerKeypair, paddedDerSpan));
                 break;
             }
             case CertType::kIcac: {
-                X509CertRequestParams icacRequest = { serialNumber, now, now + validity, desiredDn, issuerDn, futureExt };
+                X509CertRequestParams icacRequest = MakeRequest(serialNumber, now, validity, desiredDn, issuerDn, futureExt, alt);
                 ReturnErrorOnFailure(NewICAX509Cert(icacRequest, subjectPublicKey, issuerKeypair, paddedDerSpan));
                 break;
             }
             case CertType::kNoc: {
-                X509CertRequestParams nocRequest = { serialNumber, now, now + validity, desiredDn, issuerDn, futureExt };
+                X509CertRequestParams nocRequest = MakeRequest(serialNumber, now, validity, desiredDn, issuerDn, futureExt, alt);
                 ReturnErrorOnFailure(NewNodeOperationalX509Cert(nocRequest, subjectPublicKey, issuerKeypair, paddedDerSpan));
                 break;
             }
@@ -223,6 +250,24 @@ CHIP_ERROR ExampleOperationalCredentialsIssuer::Initialize(PersistentStorageDele
         ReturnErrorOnFailure(mIntermediateIssuer.Deserialize(serializedKey));
     }
 
+#if CHIP_PQC_NOC_ALTSIG
+    {
+        SensitiveDataBuffer<kDilithium_Seed_Length> seed;
+        uint16_t seedSize = static_cast<uint16_t>(seed.Capacity());
+        PERSISTENT_KEY_OP(mIndex, kOperationalCredentialsIssuerAltSeedStorage, key,
+                          err = storage.SyncGetKeyValue(key, seed.Bytes(), seedSize));
+        if (err != CHIP_NO_ERROR || seedSize != kDilithium_Seed_Length)
+        {
+            ChipLogProgress(Controller, "[PQC] Generating root " CHIP_PQC_DILITHIUM_NAME " CA key (seed persisted)");
+            seedSize = kDilithium_Seed_Length;
+            ReturnErrorOnFailure(DRBG_get_bytes(seed.Bytes(), seedSize));
+            PERSISTENT_KEY_OP(mIndex, kOperationalCredentialsIssuerAltSeedStorage, key,
+                              ReturnErrorOnFailure(storage.SyncSetKeyValue(key, seed.ConstBytes(), seedSize)));
+        }
+        ReturnErrorOnFailure(mRootAltIssuer.InitializeFromSeed(seed.ConstBytes(), seedSize));
+    }
+#endif
+
     mStorage     = &storage;
     mInitialized = true;
     return CHIP_NO_ERROR;
@@ -245,6 +290,31 @@ CHIP_ERROR ExampleOperationalCredentialsIssuer::GenerateNOCChainAfterValidation(
         err = CHIP_ERROR_PERSISTED_STORAGE_VALUE_NOT_FOUND;
     }
 
+#if CHIP_PQC_NOC_ALTSIG
+    DilithiumPublicKey rootAltPub;
+    ReturnErrorOnFailure(mRootAltIssuer.Pubkey(rootAltPub));
+    const ByteSpan rootAltPubSpan(rootAltPub.ConstBytes(), rootAltPub.Length());
+    if (err == CHIP_NO_ERROR)
+    {
+        // A root stored by a classical (or older) build lacks our ML-DSA key: regenerate it as
+        // hybrid. Same P-256 key, so the fabric identity (root public key + fabric ID) is unchanged.
+        ChipCertificateData rcacData;
+        Platform::ScopedMemoryBuffer<uint8_t> tlvBuf;
+        VerifyOrReturnError(tlvBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
+        MutableByteSpan tlvSpan(tlvBuf.Get(), kMaxCHIPCertLength);
+        const bool isOurHybridRoot = ConvertX509CertToChipCert(ByteSpan(rcac.data(), rcacBufLen), tlvSpan) == CHIP_NO_ERROR &&
+            DecodeChipCert(tlvSpan, rcacData) == CHIP_NO_ERROR && rcacData.mAltPublicKey.data_equal(rootAltPubSpan);
+        if (!isOurHybridRoot)
+        {
+            ChipLogProgress(Controller, "[PQC] Stored RCAC is not hybrid for our ML-DSA root key; regenerating");
+            err = CHIP_ERROR_PERSISTED_STORAGE_VALUE_NOT_FOUND;
+        }
+    }
+    const AltCertParams rootAlt = { rootAltPubSpan, &mRootAltIssuer };
+#else
+    const AltCertParams rootAlt;
+#endif
+
     if (err == CHIP_NO_ERROR)
     {
         uint64_t rcacId;
@@ -261,7 +331,7 @@ CHIP_ERROR ExampleOperationalCredentialsIssuer::GenerateNOCChainAfterValidation(
 
         ChipLogProgress(Controller, "Generating RCAC");
         ReturnErrorOnFailure(IssueX509Cert(mNow, mValidity, rcac_dn, rcac_dn, CertType::kRcac, mUseMaximallySizedCerts,
-                                           mRootIssuer.Pubkey(), mRootIssuer, rcac));
+                                           mRootIssuer.Pubkey(), mRootIssuer, rcac, rootAlt));
         VerifyOrReturnError(CanCastTo<uint16_t>(rcac.size()), CHIP_ERROR_INTERNAL);
 
         // Re-extract DN based on final generated cert
@@ -314,6 +384,35 @@ CHIP_ERROR ExampleOperationalCredentialsIssuer::GenerateNOCChainAfterValidation(
     ReturnErrorOnFailure(noc_dn.AddCATs(cats));
 
     ChipLogProgress(Controller, "Generating NOC");
+#if CHIP_PQC_NOC_ALTSIG
+    {
+        // Hybrid root: RCAC -> NOC only, always ML-DSA alt-signed by the root (validators reject a
+        // NOC without it under a hybrid root). Without a subject ML-DSA key (classical-only node),
+        // the NOC is still unforgeable, but that node authenticates in CASE with ECDSA only.
+        ByteSpan nocAltSubjectKey;
+        if (mHasNextAltSubjectPublicKey)
+        {
+            nocAltSubjectKey = ByteSpan(mNextAltSubjectPublicKey.ConstBytes(), mNextAltSubjectPublicKey.Length());
+        }
+        else
+        {
+            ChipLogProgress(Controller, "[PQC] No " CHIP_PQC_DILITHIUM_NAME " subject key: NOC certifies a classical-only node");
+        }
+        mHasNextAltSubjectPublicKey = false;
+        const AltCertParams nocAlt  = { nocAltSubjectKey, &mRootAltIssuer };
+        icac.reduce_size(0);
+        err = IssueX509Cert(mNow, mValidity, rcac_dn, noc_dn, CertType::kNoc, mUseMaximallySizedCerts, pubkey, mRootIssuer, noc,
+                            nocAlt);
+        if (err != CHIP_NO_ERROR)
+        {
+            ChipLogError(Controller, "Failed to Generate NOC: %" CHIP_ERROR_FORMAT, err.Format());
+            return err;
+        }
+        ChipLogProgress(Controller, "[PQC] Issued ML-DSA-alt-signed NOC (%u B DER)%s", static_cast<unsigned>(noc.size()),
+                        nocAltSubjectKey.empty() ? "" : " with certified " CHIP_PQC_DILITHIUM_NAME " key");
+        return CHIP_NO_ERROR;
+    }
+#endif
     if (mAlwaysOmitIcac)
     {
         icac.reduce_size(0);
@@ -374,6 +473,23 @@ CHIP_ERROR ExampleOperationalCredentialsIssuer::GenerateNOCChain(const ByteSpan 
 
     P256PublicKey pubkey;
     ReturnErrorOnFailure(VerifyCertificateSigningRequest(csr.data(), csr.size(), pubkey));
+
+#if CHIP_PQC_NOC_ALTSIG
+    {
+        // The device's pending ML-DSA operational key travels in NOCSRElements.vendor_reserved1,
+        // authenticated (classically) by the DAC attestation signature the commissioner checked.
+        ByteSpan csrUnused, nonceUnused, vendorReserved1, vendorReserved2, vendorReserved3;
+        ReturnErrorOnFailure(DeconstructNOCSRElements(csrElements, csrUnused, nonceUnused, vendorReserved1, vendorReserved2,
+                                                      vendorReserved3));
+        if (vendorReserved1.size() == kDilithium_PublicKey_Length)
+        {
+            DilithiumPublicKey altPub;
+            ReturnErrorOnFailure(altPub.SetBytes(vendorReserved1.data(), vendorReserved1.size()));
+            SetAltSubjectPublicKeyForNextNOCRequest(altPub);
+            ChipLogProgress(Controller, "[PQC] CSR carries device " CHIP_PQC_DILITHIUM_NAME " operational key");
+        }
+    }
+#endif
 
     chip::Platform::ScopedMemoryBuffer<uint8_t> noc;
     VerifyOrReturnError(noc.Alloc(kMaxDERCertLength), CHIP_ERROR_NO_MEMORY);

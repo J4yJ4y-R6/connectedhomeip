@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> **This is a research fork of [project-chip/connectedhomeip](https://github.com/project-chip/connectedhomeip),
+> not the official Matter SDK.** It adds experimental hybrid post-quantum cryptography
+> (ML-KEM in PASE/CASE, ML-DSA in CASE and as alt-signatures in operational certificates)
+> for a master's thesis on PQC for IoT devices. It is not certified, not reviewed by the CSA,
+> not wire-compatible with standard Matter when PQC is enabled, and must not be used in production.
+> See [`PQC_CHANGES.md`](PQC_CHANGES.md) for all modifications.
+>
+> Parts of the code and documentation in this fork were written with the help of
+> [Claude Code](https://claude.com/claude-code) (Anthropic). All changes were reviewed by the author.
+
 # Documentation links
 
 -   [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/project-chip/connectedhomeip)

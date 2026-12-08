@@ -107,6 +107,8 @@ public:
     }
     static StorageKeyName FabricMetadata(FabricIndex fabric) { return StorageKeyName::Formatted("f/%x/m", fabric); }
     static StorageKeyName FabricOpKey(FabricIndex fabric) { return StorageKeyName::Formatted("f/%x/o", fabric); }
+    // Hybrid PQC: 32-byte ML-DSA seed of the fabric's operational alt key (see OperationalKeystore).
+    static StorageKeyName FabricOpAltKeySeed(FabricIndex fabric) { return StorageKeyName::Formatted("f/%x/oq", fabric); }
 
     // Fail-safe handling
     static StorageKeyName FabricTableCommitMarkerKey() { return StorageKeyName::FromConst("g/fs/c"); }

@@ -50,6 +50,15 @@
 #include <tracing/metric_event.h>
 #include <transport/SessionManager.h>
 
+#if CHIP_CASE_BENCHMARK
+// CASE handshake benchmark hooks, implemented by the measurement firmware
+// (see examples/lighting-app/esp32/main/CaseBenchmarkHooks.cpp).
+extern "C" void MatterCaseBenchmarkOnResponderSigma1Start(void);
+extern "C" void MatterCaseBenchmarkOnResponderSessionEstablished(void);
+extern "C" void MatterBenchmarkOnSessionClear(void);
+extern "C" void MatterBenchmarkMark(const char * label);
+#endif // CHIP_CASE_BENCHMARK
+
 namespace {
 // TBEDataTags works for both sigma-2-tbedata and sigma-3-tbedata as they have the same tag numbers for the elements common between
 // them.
@@ -59,6 +68,12 @@ enum class TBEDataTags : uint8_t
     kSenderICAC   = 2,
     kSignature    = 3,
     kResumptionID = 4,
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Hybrid PQC extension: ML-DSA signature over the same TBS data as kSignature, made with
+    // the sender's operational ML-DSA key certified in its NOC (alt-public-key extension).
+    // Tag 5 (formerly an ephemeral, uncertified ML-DSA public key) is retired and stays unused.
+    kDilithiumSignature = 6,
+#endif
 };
 
 // TBSDataTags works for both sigma-2-tbsdata and sigma-3-tbsdata as they have the same tag numbers for the elements common between
@@ -69,7 +84,20 @@ enum class TBSDataTags : uint8_t
     kSenderICAC     = 2,
     kSenderPubKey   = 3,
     kReceiverPubKey = 4,
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC: the ML-KEM shares are signed too, so a quantum MITM who breaks ECDH cannot swap or strip them
+    // without invalidating the ML-DSA signature. Absent on a classical handshake (TBS stays byte-identical).
+    kKyberPubKey     = 5, // initiator's ML-KEM public key (as sent by the initiator / received by the responder)
+    kKyberCiphertext = 6, // responder's ML-KEM ciphertext
+#endif
 };
+
+#if CHIP_CRYPTO_PQC
+// Extra TBS room for the two ML-KEM fields (4 B TLV overhead each, cf. EstimateStructOverhead).
+constexpr size_t kTBSKyberOverhead = chip::Crypto::kKyber_PublicKey_Length + 4u + chip::Crypto::kKyber_Ciphertext_Length + 4u;
+#else
+constexpr size_t kTBSKyberOverhead = 0;
+#endif
 
 enum class Sigma1Tags : uint8_t
 {
@@ -80,6 +108,10 @@ enum class Sigma1Tags : uint8_t
     kInitiatorSessionParams = 5,
     kResumptionID           = 6,
     kResume1MIC             = 7,
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC extension: ML-KEM initiator public key (kKyber_PublicKey_Length, 800 B at ML-KEM-512).
+    kInitiatorKyberPubKey = 100,
+#endif
 };
 
 enum class Sigma2Tags : uint8_t
@@ -89,6 +121,10 @@ enum class Sigma2Tags : uint8_t
     kResponderEphPubKey     = 3,
     kEncrypted2             = 4,
     kResponderSessionParams = 5,
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC extension: ML-KEM ciphertext from responder's encapsulation (kKyber_Ciphertext_Length, 768 B at ML-KEM-512).
+    kKyberCiphertext = 100,
+#endif
 };
 
 enum class Sigma2ResumeTags : uint8_t
@@ -376,6 +412,9 @@ void CASESession::OnSessionReleased()
 void CASESession::Clear()
 {
     MATTER_TRACE_SCOPE("Clear", "CASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkOnSessionClear();
+#endif // CHIP_CASE_BENCHMARK
     // Cancel any outstanding work.
     if (mSendSigma3Helper)
     {
@@ -408,6 +447,12 @@ void CASESession::Clear()
     mPeerNodeId   = kUndefinedNodeId;
     mFabricsTable = nullptr;
     mFabricIndex  = kUndefinedFabricIndex;
+#if CHIP_CRYPTO_PQC
+    // Stale flags would otherwise leak a previous handshake's ML-KEM shares into this one's TBS data.
+    mKyberKeypairInitialized = false;
+    mKyberRemotePubKeyValid  = false;
+    mKyberSecretReady        = false;
+#endif
 #if INET_CONFIG_ENABLE_TCP_ENDPOINT
     if (!mPeerConnState.IsNull())
     {
@@ -747,6 +792,15 @@ CHIP_ERROR CASESession::SendSigma1()
     ReturnErrorOnFailure(mEphemeralKey->Initialize(ECPKeyTarget::ECDH));
     encodeSigma1Inputs.initiatorEphPubKey = &mEphemeralKey->Pubkey();
 
+#if CHIP_CRYPTO_PQC
+    // Hybrid PQC: generate ML-KEM keypair and ship its public key in Sigma1.
+    ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: generating " CHIP_PQC_KYBER_NAME " initiator keypair");
+    ReturnErrorOnFailure(mKyberKeypair.Initialize());
+    mKyberKeypairInitialized = true;
+    ReturnErrorOnFailure(mKyberKeypair.Pubkey(mKyberLocalPubKey));
+    encodeSigma1Inputs.initiatorKyberPubKey = &mKyberLocalPubKey;
+#endif
+
     // Fill in the random value
     ReturnErrorOnFailure(DRBG_get_bytes(mInitiatorRandom, sizeof(mInitiatorRandom)));
     encodeSigma1Inputs.initiatorRandom = ByteSpan(mInitiatorRandom);
@@ -838,6 +892,10 @@ CHIP_ERROR CASESession::EncodeSigma1(System::PacketBufferHandle & msg, EncodeSig
                                             SessionParameters::kEstimatedTLVSize,        // initiatorSessionParams
                                             SessionResumptionStorage::kResumptionIdSize, // resumptionId
                                             CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES            // initiatorResumeMIC
+#if CHIP_CRYPTO_PQC
+                                            ,
+                                            Crypto::kKyber_PublicKey_Length              // initiatorKyberPubKey
+#endif
     );
 
     msg = System::PacketBufferHandle::New(dataLen);
@@ -878,6 +936,15 @@ CHIP_ERROR CASESession::EncodeSigma1(System::PacketBufferHandle & msg, EncodeSig
         }
     }
 
+#if CHIP_CRYPTO_PQC
+    if (input.initiatorKyberPubKey != nullptr)
+    {
+        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(Sigma1Tags::kInitiatorKyberPubKey),
+                                                input.initiatorKyberPubKey->ConstBytes(),
+                                                static_cast<uint32_t>(input.initiatorKyberPubKey->Length())));
+    }
+#endif
+
     ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriter.Finalize(&msg));
 
@@ -887,6 +954,10 @@ CHIP_ERROR CASESession::EncodeSigma1(System::PacketBufferHandle & msg, EncodeSig
 CHIP_ERROR CASESession::HandleSigma1_and_SendSigma2(System::PacketBufferHandle && msg)
 {
     MATTER_TRACE_SCOPE("HandleSigma1_and_SendSigma2", "CASESession");
+
+#if CHIP_CASE_BENCHMARK
+    MatterCaseBenchmarkOnResponderSigma1Start();
+#endif // CHIP_CASE_BENCHMARK
 
     CHIP_ERROR err = CHIP_NO_ERROR;
 
@@ -1068,6 +1139,23 @@ CASESession::NextStep CASESession::HandleSigma1(System::PacketBufferHandle && ms
     //  mRemotePubKey.Length() == initiatorPubKey.size() == kP256_PublicKey_Length.
     memcpy(mRemotePubKey.Bytes(), parsedSigma1.initiatorEphPubKey.data(), mRemotePubKey.Length());
 
+#if CHIP_CRYPTO_PQC
+    if (parsedSigma1.initiatorKyberPubKeyPresent)
+    {
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma1: peer (initiator) " CHIP_PQC_KYBER_NAME " pubkey received (%u bytes)",
+                        static_cast<unsigned>(parsedSigma1.initiatorKyberPubKey.size()));
+        ReturnErrorVariantOnFailure(NextStep,
+                                    mKyberRemotePubKey.SetBytes(parsedSigma1.initiatorKyberPubKey.data(),
+                                                                 parsedSigma1.initiatorKyberPubKey.size()));
+        mKyberRemotePubKeyValid = true;
+    }
+    else
+    {
+        ChipLogProgress(SecureChannel,
+                        "[PQC] CASE Sigma1: peer did not advertise " CHIP_PQC_KYBER_NAME " pubkey; running classical-only handshake");
+    }
+#endif
+
     CHIP_ERROR err = CHIP_NO_ERROR;
 
     // Attempt to match the initiator's desired destination based on local fabric table.
@@ -1163,6 +1251,20 @@ CHIP_ERROR CASESession::SendSigma2Resume(System::PacketBufferHandle && msgR2Resu
     return CHIP_NO_ERROR;
 }
 
+static size_t EstimateSigma2Size(size_t encrypted2Length)
+{
+    return EstimateStructOverhead(kSigmaParamRandomNumberSize,         // responderRandom
+                                  sizeof(uint16_t),                    // responderSessionId
+                                  kP256_PublicKey_Length,              // responderEphPubKey
+                                  encrypted2Length,                    // encrypted2
+                                  SessionParameters::kEstimatedTLVSize // responderSessionParams
+#if CHIP_CRYPTO_PQC
+                                  ,
+                                  Crypto::kKyber_Ciphertext_Length // kyberCiphertext
+#endif
+    );
+}
+
 CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 {
 
@@ -1173,14 +1275,21 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     VerifyOrReturnError(GetLocalSessionId().HasValue(), CHIP_ERROR_INCORRECT_STATE);
     outSigma2Data.responderSessionId = GetLocalSessionId().Value();
 
+    // Probe for an ICAC with an empty buffer first: hybrid PQC chains never have one, so this avoids a
+    // ~4.2 KB alloc/free that fragments the ESP32 heap right before the Sigma2 peak.
     chip::Platform::ScopedMemoryBuffer<uint8_t> icacBuf;
-    VerifyOrReturnError(icacBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
+    MutableByteSpan icaCert;
+    CHIP_ERROR icacErr = mFabricsTable->FetchICACert(mFabricIndex, icaCert);
+    if (icacErr == CHIP_ERROR_BUFFER_TOO_SMALL)
+    {
+        VerifyOrReturnError(icacBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
+        icaCert = MutableByteSpan{ icacBuf.Get(), kMaxCHIPCertLength };
+        icacErr = mFabricsTable->FetchICACert(mFabricIndex, icaCert);
+    }
+    ReturnErrorOnFailure(icacErr);
 
     chip::Platform::ScopedMemoryBuffer<uint8_t> nocBuf;
     VerifyOrReturnError(nocBuf.Alloc(kMaxCHIPCertLength), CHIP_ERROR_NO_MEMORY);
-
-    MutableByteSpan icaCert{ icacBuf.Get(), kMaxCHIPCertLength };
-    ReturnErrorOnFailure(mFabricsTable->FetchICACert(mFabricIndex, icaCert));
 
     MutableByteSpan nocCert{ nocBuf.Get(), kMaxCHIPCertLength };
     ReturnErrorOnFailure(mFabricsTable->FetchNOCCert(mFabricIndex, nocCert));
@@ -1197,6 +1306,19 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     // Generate a Shared Secret
     ReturnErrorOnFailure(mEphemeralKey->ECDH_derive_secret(mRemotePubKey, mSharedSecret));
 
+#if CHIP_CRYPTO_PQC
+    if (mKyberRemotePubKeyValid)
+    {
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: encapsulating to initiator's " CHIP_PQC_KYBER_NAME " pubkey");
+        ReturnErrorOnFailure(mKyberKeypair.Encapsulate(mKyberRemotePubKey, mKyberCiphertext, sizeof(mKyberCiphertext),
+                                                       mKyberSharedSecret));
+        mKyberSecretReady               = true;
+        outSigma2Data.kyberCiphertext    = mKyberCiphertext;
+        outSigma2Data.kyberCiphertextLen = sizeof(mKyberCiphertext);
+        ReturnErrorOnFailure(MixKyberSharedSecretIntoMainSecret());
+    }
+#endif
+
     uint8_t msgSalt[kIPKSize + kSigmaParamRandomNumberSize + kP256_PublicKey_Length + kSHA256_Hash_Length];
 
     MutableByteSpan saltSpan(msgSalt);
@@ -1208,12 +1330,18 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 
     // Construct Sigma2 TBS Data
     P256ECDSASignature tbsData2Signature;
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    Crypto::DilithiumSignature responderDilithiumSig;
+    bool responderDilithiumReady = false;
+#endif
     {
-        size_t msgR2SignedLen = EstimateStructOverhead(kMaxCHIPCertLength,     // responderNoc
-                                                       kMaxCHIPCertLength,     // responderICAC
+        // Actual cert sizes (already fetched), not 2 * kMaxCHIPCertLength: under PQC a max-size cert
+        // is ~4.2 KB, and this buffer lives on the ESP32 heap during the ML-DSA sign.
+        size_t msgR2SignedLen = EstimateStructOverhead(nocCert.size(),         // responderNoc
+                                                       icaCert.size(),         // responderICAC
                                                        kP256_PublicKey_Length, // responderEphPubKey
                                                        kP256_PublicKey_Length  // InitiatorEphPubKey
-        );
+        ) + kTBSKyberOverhead;
 
         chip::Platform::ScopedMemoryBuffer<uint8_t> msgR2Signed;
         VerifyOrReturnError(msgR2Signed.Alloc(msgR2SignedLen), CHIP_ERROR_NO_MEMORY);
@@ -1224,19 +1352,49 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 
         // Generate a Signature
         ReturnErrorOnFailure(mFabricsTable->SignWithOpKeypair(mFabricIndex, msgR2SignedSpan, tbsData2Signature));
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+        // Sign the same TBS data with our NOC-certified ML-DSA operational key. KEY_NOT_FOUND
+        // means a classical-only fabric: send ECDSA only (the peer then expects nothing more).
+        CHIP_ERROR altErr = mFabricsTable->SignWithOpAltKeypair(mFabricIndex, msgR2SignedSpan, responderDilithiumSig);
+        if (altErr == CHIP_NO_ERROR)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: signed TBSData2 with NOC-certified " CHIP_PQC_DILITHIUM_NAME " key");
+            responderDilithiumReady = true;
+        }
+        else if (altErr == CHIP_ERROR_KEY_NOT_FOUND)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: classical-only fabric, no " CHIP_PQC_DILITHIUM_NAME " signature");
+        }
+        else
+        {
+            return altErr;
+        }
+#endif
     }
     // Construct Sigma2 TBE Data
-    size_t msgR2SignedEncLen = EstimateStructOverhead(nocCert.size(),                             // responderNoc
-                                                      icaCert.size(),                             // responderICAC
-                                                      tbsData2Signature.Length(),                 // signature
-                                                      SessionResumptionStorage::kResumptionIdSize // resumptionID
+    size_t msgR2SignedEncLen = EstimateStructOverhead(nocCert.size(),                              // responderNoc
+                                                      icaCert.size(),                              // responderICAC
+                                                      tbsData2Signature.Length(),                  // signature
+                                                      SessionResumptionStorage::kResumptionIdSize  // resumptionID
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+                                                      ,
+                                                      Crypto::kDilithium_Signature_Length // dilithiumSignature
+#endif
     );
 
-    VerifyOrReturnError(outSigma2Data.msgR2Encrypted.Alloc(msgR2SignedEncLen + CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES),
-                        CHIP_ERROR_NO_MEMORY);
+    // Allocate the Sigma2 packet now and build the encrypted TBE in place at its tail: EncodeSigma2 later
+    // moves it forward to its final offset (TLVWriter copies with memmove). This avoids a second ~6.6 KB
+    // (hybrid PQC) buffer next to the ~7.3 KB packet, which exhausted the ESP32 heap.
+    const size_t encCap = msgR2SignedEncLen + CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES;
+    outSigma2Data.msgR2 = System::PacketBufferHandle::New(EstimateSigma2Size(encCap));
+    VerifyOrReturnError(!outSigma2Data.msgR2.IsNull(), CHIP_ERROR_NO_MEMORY);
+    VerifyOrReturnError(outSigma2Data.msgR2->AvailableDataLength() >= encCap, CHIP_ERROR_INTERNAL);
+    uint8_t * tbe            = outSigma2Data.msgR2->Start() + outSigma2Data.msgR2->AvailableDataLength() - encCap;
+    outSigma2Data.encrypted2 = tbe;
 
     TLVWriter tlvWriter;
-    tlvWriter.Init(outSigma2Data.msgR2Encrypted.Get(), msgR2SignedEncLen);
+    tlvWriter.Init(tbe, msgR2SignedEncLen);
 
     TLVType outerContainerType = kTLVType_NotSpecified;
 
@@ -1269,15 +1427,22 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     ReturnErrorOnFailure(DRBG_get_bytes(mNewResumptionId.data(), mNewResumptionId.size()));
     ReturnErrorOnFailure(tlvWriter.Put(AsTlvContextTag(TBEDataTags::kResumptionID), mNewResumptionId));
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    if (responderDilithiumReady)
+    {
+        ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumSignature),
+                                                responderDilithiumSig.ConstBytes(),
+                                                static_cast<uint32_t>(responderDilithiumSig.Length())));
+    }
+#endif
+
     ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriter.Finalize());
     msgR2SignedEncLen              = static_cast<size_t>(tlvWriter.GetLengthWritten());
     outSigma2Data.encrypted2Length = msgR2SignedEncLen + CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES;
     // Generate the encrypted data blob
-    ReturnErrorOnFailure(AES_CCM_encrypt(outSigma2Data.msgR2Encrypted.Get(), msgR2SignedEncLen, nullptr, 0, sr2k.KeyHandle(),
-                                         kTBEData2_Nonce, kTBEDataNonceLength, outSigma2Data.msgR2Encrypted.Get(),
-                                         outSigma2Data.msgR2Encrypted.Get() + msgR2SignedEncLen,
-                                         CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES));
+    ReturnErrorOnFailure(AES_CCM_encrypt(tbe, msgR2SignedEncLen, nullptr, 0, sr2k.KeyHandle(), kTBEData2_Nonce,
+                                         kTBEDataNonceLength, tbe, tbe + msgR2SignedEncLen, CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES));
 
     outSigma2Data.responderMrpConfig = &mLocalMRPConfig.Value();
 
@@ -1287,20 +1452,22 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
 CHIP_ERROR CASESession::EncodeSigma2(System::PacketBufferHandle & msgR2, EncodeSigma2Inputs & input)
 {
     VerifyOrReturnError(input.responderEphPubKey != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
-    VerifyOrReturnError(input.msgR2Encrypted, CHIP_ERROR_INCORRECT_STATE);
+    uint8_t * encrypted2 = input.msgR2Encrypted ? input.msgR2Encrypted.Get() : input.encrypted2;
+    VerifyOrReturnError(encrypted2 != nullptr, CHIP_ERROR_INCORRECT_STATE);
     // Check if length of msgR2Encrypted is set and is at least larger than the MIC length
     VerifyOrReturnError(input.encrypted2Length > CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES, CHIP_ERROR_INCORRECT_STATE);
     VerifyOrReturnError(input.responderMrpConfig != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
 
-    size_t dataLen = EstimateStructOverhead(kSigmaParamRandomNumberSize,         // responderRandom
-                                            sizeof(uint16_t),                    // responderSessionId
-                                            kP256_PublicKey_Length,              // responderEphPubKey
-                                            input.encrypted2Length,              // encrypted2
-                                            SessionParameters::kEstimatedTLVSize // responderSessionParams
-    );
-
-    msgR2 = System::PacketBufferHandle::New(dataLen);
-    VerifyOrReturnError(!msgR2.IsNull(), CHIP_ERROR_NO_MEMORY);
+    if (input.msgR2.IsNull())
+    {
+        msgR2 = System::PacketBufferHandle::New(EstimateSigma2Size(input.encrypted2Length));
+        VerifyOrReturnError(!msgR2.IsNull(), CHIP_ERROR_NO_MEMORY);
+    }
+    else
+    {
+        // Pre-allocated by PrepareSigma2; encrypted2 points into its tail (see there).
+        msgR2 = std::move(input.msgR2);
+    }
 
     System::PacketBufferTLVWriter tlvWriterMsg2;
     tlvWriterMsg2.Init(std::move(msgR2));
@@ -1316,14 +1483,23 @@ CHIP_ERROR CASESession::EncodeSigma2(System::PacketBufferHandle & msgR2, EncodeS
     ReturnErrorOnFailure(tlvWriterMsg2.PutBytes(AsTlvContextTag(Sigma2Tags::kResponderEphPubKey), *input.responderEphPubKey,
                                                 static_cast<uint32_t>(input.responderEphPubKey->Length())));
 
-    CHIP_FAULT_INJECT(FaultInjection::kFault_CASECorruptTBEData2Encrypted, *input.msgR2Encrypted.Get() ^= 0xFF);
+    CHIP_FAULT_INJECT(FaultInjection::kFault_CASECorruptTBEData2Encrypted, *encrypted2 ^= 0xFF);
 
-    ReturnErrorOnFailure(tlvWriterMsg2.PutBytes(AsTlvContextTag(Sigma2Tags::kEncrypted2), input.msgR2Encrypted.Get(),
+    ReturnErrorOnFailure(tlvWriterMsg2.PutBytes(AsTlvContextTag(Sigma2Tags::kEncrypted2), encrypted2,
                                                 static_cast<uint32_t>(input.encrypted2Length)));
     input.msgR2Encrypted.Free();
+    input.encrypted2 = nullptr;
 
     ReturnErrorOnFailure(
         EncodeSessionParameters(AsTlvContextTag(Sigma2Tags::kResponderSessionParams), *input.responderMrpConfig, tlvWriterMsg2));
+
+#if CHIP_CRYPTO_PQC
+    if (input.kyberCiphertext != nullptr && input.kyberCiphertextLen > 0)
+    {
+        ReturnErrorOnFailure(tlvWriterMsg2.PutBytes(AsTlvContextTag(Sigma2Tags::kKyberCiphertext), input.kyberCiphertext,
+                                                    static_cast<uint32_t>(input.kyberCiphertextLen)));
+    }
+#endif
 
     ReturnErrorOnFailure(tlvWriterMsg2.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriterMsg2.Finalize(&msgR2));
@@ -1337,6 +1513,9 @@ CHIP_ERROR CASESession::SendSigma2(System::PacketBufferHandle && msgR2)
 
     ReturnErrorOnFailure(mCommissioningHash.AddData(ByteSpan{ msgR2->Start(), msgR2->DataLength() }));
 
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkMark("tx_sigma2");
+#endif
     // Call delegate to send the msg to peer
     ReturnErrorOnFailure(mExchangeCtxt.Value()->SendMessage(Protocols::SecureChannel::MsgType::CASE_Sigma2, std::move(msgR2),
                                                             SendFlags(SendMessageFlags::kExpectResponse)));
@@ -1469,6 +1648,20 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
     MATTER_TRACE_SCOPE("HandleSigma2", "CASESession");
     ChipLogProgress(SecureChannel, "Received Sigma2 msg");
 
+#if CHIP_CRYPTO_PQC
+    // Ack Sigma2 right away instead of piggybacking on Sigma3: a hybrid Sigma2 is ~7.3 KB and the
+    // responder keeps it for retransmission until acked. On a small device that buffer would still be
+    // held when our ~6.6 KB IP-fragmented Sigma3 arrives and must be reassembled (ESP32 NO_MEMORY).
+    if (mExchangeCtxt.HasValue())
+    {
+        CHIP_ERROR ackErr = mExchangeCtxt.Value()->FlushAcks();
+        if (ackErr != CHIP_NO_ERROR)
+        {
+            ChipLogError(SecureChannel, "Failed to send early ack for Sigma2: %" CHIP_ERROR_FORMAT, ackErr.Format());
+        }
+    }
+#endif
+
     VerifyOrReturnError(mEphemeralKey != nullptr, CHIP_ERROR_INTERNAL);
 
     const uint8_t * buf = msg->Start();
@@ -1494,6 +1687,24 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
 
     // Generate a Shared Secret
     ReturnErrorOnFailure(mEphemeralKey->ECDH_derive_secret(mRemotePubKey, mSharedSecret));
+
+#if CHIP_CRYPTO_PQC
+    if (parsedSigma2.kyberCiphertextPresent && mKyberKeypairInitialized)
+    {
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: decapsulating " CHIP_PQC_KYBER_NAME " ciphertext from responder");
+        ReturnErrorOnFailure(mKyberKeypair.Decapsulate(parsedSigma2.kyberCiphertext.data(), parsedSigma2.kyberCiphertext.size(),
+                                                       mKyberSharedSecret));
+        // Keep the ciphertext: it is part of the Sigma2 and Sigma3 TBS data.
+        memcpy(mKyberCiphertext, parsedSigma2.kyberCiphertext.data(), sizeof(mKyberCiphertext));
+        mKyberSecretReady = true;
+        ReturnErrorOnFailure(MixKyberSharedSecretIntoMainSecret());
+    }
+    else
+    {
+        ChipLogProgress(SecureChannel,
+                        "[PQC] CASE Sigma2: no " CHIP_PQC_KYBER_NAME " ciphertext from peer; staying on classical-only secret");
+    }
+#endif
 
     // Generate the S2K key
     AutoReleaseSessionKey sr2k(*mSessionManager->GetSessionKeystore());
@@ -1522,15 +1733,17 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
     // Validate responder identity located in msgR2Decrypted
     // Constructing responder identity
     P256PublicKey responderPublicKey;
+    // PQC: responder's ML-DSA key, certified by the hybrid chain (span into responderNOC); empty on a classical fabric.
+    ByteSpan responderAltPublicKey;
     {
         NodeId responderNodeId;
 
         CompressedFabricId unused;
         FabricId responderFabricId;
         ReturnErrorOnFailure(SetEffectiveTime());
-        ReturnErrorOnFailure(mFabricsTable->VerifyCredentials(mFabricIndex, parsedSigma2TBEData.responderNOC,
-                                                              parsedSigma2TBEData.responderICAC, mValidContext, unused,
-                                                              responderFabricId, responderNodeId, responderPublicKey));
+        ReturnErrorOnFailure(mFabricsTable->VerifyCredentials(
+            mFabricIndex, parsedSigma2TBEData.responderNOC, parsedSigma2TBEData.responderICAC, mValidContext, unused,
+            responderFabricId, responderNodeId, responderPublicKey, nullptr, &responderAltPublicKey));
         VerifyOrReturnError(fabricId == responderFabricId, CHIP_ERROR_INVALID_CASE_PARAMETER);
         // Verify that responderNodeId (from responderNOC) matches one that was included
         // in the computation of the Destination Identifier when generating Sigma1.
@@ -1542,7 +1755,7 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
                                                    parsedSigma2TBEData.responderICAC.size(), // responderICAC
                                                    kP256_PublicKey_Length,                   // responderEphPubKey
                                                    kP256_PublicKey_Length                    // initiatorEphPubKey
-    );
+    ) + kTBSKyberOverhead;
 
     chip::Platform::ScopedMemoryBuffer<uint8_t> msgR2Signed;
     VerifyOrReturnError(msgR2Signed.Alloc(msgR2SignedLen), CHIP_ERROR_NO_MEMORY);
@@ -1555,6 +1768,23 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
     // Validate signature
     ReturnErrorOnFailure(responderPublicKey.ECDSA_validate_msg_signature(msgR2SignedSpan.data(), msgR2SignedSpan.size(),
                                                                          parsedSigma2TBEData.tbsData2Signature));
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // A hybrid fabric's NOC certifies an ML-DSA key: its signature is then mandatory (fail closed).
+    if (!responderAltPublicKey.empty())
+    {
+        VerifyOrReturnError(parsedSigma2TBEData.dilithiumPresent, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        ChipLogProgress(SecureChannel,
+                        "[PQC] CASE Sigma2: verifying responder's " CHIP_PQC_DILITHIUM_NAME " signature against its NOC key");
+        ReturnErrorOnFailure(Crypto::DilithiumKeypair::VerifyRaw(
+            responderAltPublicKey.data(), responderAltPublicKey.size(), msgR2SignedSpan.data(), msgR2SignedSpan.size(),
+            parsedSigma2TBEData.dilithiumSignature.ConstBytes(), parsedSigma2TBEData.dilithiumSignature.Length()));
+    }
+    else
+    {
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma2: classical-only fabric, ECDSA only");
+    }
+#endif
 
     ChipLogDetail(SecureChannel, "Peer " ChipLogFormatScopedNodeId " assigned session ID %d", ChipLogValueScopedNodeId(GetPeer()),
                   parsedSigma2.responderSessionId);
@@ -1603,7 +1833,11 @@ CHIP_ERROR CASESession::ParseSigma2(ContiguousBufferTLVReader & tlvReader, Parse
                                                          kMaxCHIPCertLength,                          // responderICAC
                                                          kMax_ECDSA_Signature_Length,                 // signature
                                                          SessionResumptionStorage::kResumptionIdSize, // resumptionID
-                                                         kCaseOverheadForFutureTBEData // extra bytes for future-proofing
+                                                         kCaseOverheadForFutureTBEData                // extra bytes for future-proofing
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+                                                         ,
+                                                         Crypto::kDilithium_Signature_Length // dilithiumSignature
+#endif
     );
 
     size_t msgR2EncryptedLenWithTag = tlvReader.GetLength();
@@ -1629,6 +1863,17 @@ CHIP_ERROR CASESession::ParseSigma2(ContiguousBufferTLVReader & tlvReader, Parse
 
         err = tlvReader.Next();
     }
+
+#if CHIP_CRYPTO_PQC
+    if (err == CHIP_NO_ERROR && tlvReader.GetTag() == AsTlvContextTag(Sigma2Tags::kKyberCiphertext))
+    {
+        ReturnErrorOnFailure(tlvReader.GetByteView(outParsedSigma2.kyberCiphertext));
+        VerifyOrReturnError(outParsedSigma2.kyberCiphertext.size() == Crypto::kKyber_Ciphertext_Length,
+                            CHIP_ERROR_INVALID_CASE_PARAMETER);
+        outParsedSigma2.kyberCiphertextPresent = true;
+        err                                    = tlvReader.Next();
+    }
+#endif
 
     // Future-proofing: CHIP_NO_ERROR will be returned by Next() if we have additional non-parsed TLV Elements, which could
     // happen in the future if additional elements are added to the specification.
@@ -1676,6 +1921,25 @@ CHIP_ERROR CASESession::ParseSigma2TBEData(ContiguousBufferTLVReader & decrypted
     ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(outParsedSigma2TBE.resumptionId));
     VerifyOrReturnError(outParsedSigma2TBE.resumptionId.size() == SessionResumptionStorage::kResumptionIdSize,
                         CHIP_ERROR_INVALID_CASE_PARAMETER);
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Optional ML-DSA signature, written by a responder on a hybrid fabric.
+    CHIP_ERROR nextErr = decryptedDataTlvReader.Next();
+    if (nextErr == CHIP_NO_ERROR && decryptedDataTlvReader.GetTag() == AsTlvContextTag(TBEDataTags::kDilithiumSignature))
+    {
+        ByteSpan sigSpan;
+        ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(sigSpan));
+        VerifyOrReturnError(sigSpan.size() == Crypto::kDilithium_Signature_Length, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        ReturnErrorOnFailure(outParsedSigma2TBE.dilithiumSignature.SetLength(sigSpan.size()));
+        memcpy(outParsedSigma2TBE.dilithiumSignature.Bytes(), sigSpan.data(), sigSpan.size());
+
+        outParsedSigma2TBE.dilithiumPresent = true;
+    }
+    else if (nextErr != CHIP_END_OF_TLV && nextErr != CHIP_NO_ERROR)
+    {
+        return nextErr;
+    }
+#endif
 
     // Exit Container will fail (return CHIP_END_OF_TLV) if the received encoded message is not properly terminated with an
     // EndOfContainer TLV Element.
@@ -1740,7 +2004,7 @@ CHIP_ERROR CASESession::SendSigma3a()
                                                        data.icaCert.size(),    // initiatorICAC
                                                        kP256_PublicKey_Length, // initiatorEphPubKey
                                                        kP256_PublicKey_Length  // responderEphPubKey
-        );
+        ) + kTBSKyberOverhead;
 
         VerifyOrReturnError(data.msgR3Signed.Alloc(msgR3SignedLen), CHIP_ERROR_NO_MEMORY);
         data.msgR3SignedSpan = MutableByteSpan{ data.msgR3Signed.Get(), msgR3SignedLen };
@@ -1779,11 +2043,38 @@ CHIP_ERROR CASESession::SendSigma3b(SendSigma3Data & data, bool & cancel)
         ReturnErrorOnFailure(data.fabricTable->SignWithOpKeypair(data.fabricIndex, data.msgR3SignedSpan, data.tbsData3Signature));
     }
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Sign TBSData3 with our NOC-certified ML-DSA operational key (same key source as ECDSA above).
+    {
+        CHIP_ERROR altErr = (data.keystore != nullptr)
+            ? data.keystore->SignWithOpAltKeypair(data.fabricIndex, data.msgR3SignedSpan, data.dilithiumSignature)
+            : data.fabricTable->SignWithOpAltKeypair(data.fabricIndex, data.msgR3SignedSpan, data.dilithiumSignature);
+        if (altErr == CHIP_NO_ERROR)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: signed TBSData3 with NOC-certified " CHIP_PQC_DILITHIUM_NAME " key");
+            data.dilithiumReady = true;
+        }
+        else if (altErr == CHIP_ERROR_KEY_NOT_FOUND)
+        {
+            ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: classical-only fabric, no " CHIP_PQC_DILITHIUM_NAME " signature");
+        }
+        else
+        {
+            return altErr;
+        }
+    }
+#endif
+
     CHIP_FAULT_INJECT(FaultInjection::kFault_CASECorruptSigma3Signature, *data.tbsData3Signature.Bytes() ^= 0xFF);
 
     // Prepare Sigma3 TBE Data Blob
     data.msg_r3_encrypted_len =
-        TLV::EstimateStructOverhead(data.nocCert.size(), data.icaCert.size(), data.tbsData3Signature.Length());
+        TLV::EstimateStructOverhead(data.nocCert.size(), data.icaCert.size(), data.tbsData3Signature.Length()
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+                                                                                  ,
+                                    Crypto::kDilithium_Signature_Length
+#endif
+        );
 
     VerifyOrReturnError(data.msg_R3_Encrypted.Alloc(data.msg_r3_encrypted_len + CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES),
                         CHIP_ERROR_NO_MEMORY);
@@ -1811,6 +2102,14 @@ CHIP_ERROR CASESession::SendSigma3b(SendSigma3Data & data, bool & cancel)
 
         ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kSignature), data.tbsData3Signature.ConstBytes(),
                                                 static_cast<uint32_t>(data.tbsData3Signature.Length())));
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+        if (data.dilithiumReady)
+        {
+            ReturnErrorOnFailure(tlvWriter.PutBytes(AsTlvContextTag(TBEDataTags::kDilithiumSignature),
+                                                    data.dilithiumSignature.ConstBytes(),
+                                                    static_cast<uint32_t>(data.dilithiumSignature.Length())));
+        }
+#endif
         ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
         ReturnErrorOnFailure(tlvWriter.Finalize());
         data.msg_r3_encrypted_len = static_cast<size_t>(tlvWriter.GetLengthWritten());
@@ -1906,6 +2205,9 @@ exit:
 CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
 {
     MATTER_TRACE_SCOPE("HandleSigma3", "CASESession");
+#if CHIP_CASE_BENCHMARK
+    MatterBenchmarkMark("rx_sigma3");
+#endif
     CHIP_ERROR err = CHIP_NO_ERROR;
     ContiguousBufferTLVReader decryptedDataTlvReader;
     TLVType containerType = kTLVType_Structure;
@@ -1921,27 +2223,28 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
     MATTER_TRACE_COUNTER("Sigma3");
     MATTER_LOG_METRIC_END(kMetricDeviceCASESessionSigma2, err);
 
-    auto helper = WorkHelper<HandleSigma3Data>::Create(*this, &HandleSigma3b, &CASESession::HandleSigma3c);
-    VerifyOrExit(helper, err = CHIP_ERROR_NO_MEMORY);
+    // Heap order matters on small devices (hybrid PQC: ~6.6 KB Sigma3, ~4 KB certs): the work
+    // helper is created only after the received packet is released, and the RCAC buffer only after
+    // msgR3Encrypted is freed, so at most ~13.5 KB of these buffers are live at once.
+    Platform::SharedPtr<WorkHelper<HandleSigma3Data>> helper;
+    // msgR3Encrypted will be allocated and initialised within ParseSigma3()
+    Platform::ScopedMemoryBufferWithSize<uint8_t> msgR3Encrypted;
+    // both msgR3EncryptedPayload and msgR3MIC will become backed by msgR3Encrypted in ParseSigma3()
+    MutableByteSpan msgR3EncryptedPayload;
+    ByteSpan msgR3MIC;
+    FabricId fabricId = kUndefinedFabricId;
+
     {
-        auto & data = helper->mData;
+        VerifyOrExit(mFabricsTable != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
+        const auto * fabricInfo = mFabricsTable->FindFabricWithIndex(mFabricIndex);
+        VerifyOrExit(fabricInfo != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
+        fabricId = fabricInfo->GetFabricId();
+    }
 
-        {
-            VerifyOrExit(mFabricsTable != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
-            const auto * fabricInfo = mFabricsTable->FindFabricWithIndex(mFabricIndex);
-            VerifyOrExit(fabricInfo != nullptr, err = CHIP_ERROR_INCORRECT_STATE);
-            data.fabricId = fabricInfo->GetFabricId();
-        }
+    VerifyOrExit(mEphemeralKey != nullptr, err = CHIP_ERROR_INTERNAL);
 
-        VerifyOrExit(mEphemeralKey != nullptr, err = CHIP_ERROR_INTERNAL);
-
-        // Step 1
-        // msgR3Encrypted will be allocated and initialised within ParseSigma3()
-        Platform::ScopedMemoryBufferWithSize<uint8_t> msgR3Encrypted;
-        // both msgR3EncryptedPayload and msgR3MIC will become backed by msgR3Encrypted in ParseSigma3()
-        MutableByteSpan msgR3EncryptedPayload;
-        ByteSpan msgR3MIC;
-        {
+    // Step 1
+    {
             System::PacketBufferTLVReader tlvReader;
             tlvReader.Init(std::move(msg));
             SuccessOrExit(err = ParseSigma3(tlvReader, msgR3Encrypted, msgR3EncryptedPayload, msgR3MIC));
@@ -1953,11 +2256,17 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
 
             // Add Sigma3 to the TranscriptHash which will be used to generate the Session Encryption Keys
             SuccessOrExit(err = mCommissioningHash.AddData(ByteSpan{ buf, bufLen }));
-        }
-        // Step 2 - Decrypt data blob
-        SuccessOrExit(err = AES_CCM_decrypt(msgR3EncryptedPayload.data(), msgR3EncryptedPayload.size(), nullptr, 0, msgR3MIC.data(),
-                                            msgR3MIC.size(), sr3k.KeyHandle(), kTBEData3_Nonce, kTBEDataNonceLength,
-                                            msgR3EncryptedPayload.data()));
+    }
+    // Step 2 - Decrypt data blob
+    SuccessOrExit(err = AES_CCM_decrypt(msgR3EncryptedPayload.data(), msgR3EncryptedPayload.size(), nullptr, 0, msgR3MIC.data(),
+                                        msgR3MIC.size(), sr3k.KeyHandle(), kTBEData3_Nonce, kTBEDataNonceLength,
+                                        msgR3EncryptedPayload.data()));
+
+    helper = WorkHelper<HandleSigma3Data>::Create(*this, &HandleSigma3b, &CASESession::HandleSigma3c);
+    VerifyOrExit(helper, err = CHIP_ERROR_NO_MEMORY);
+    {
+        auto & data = helper->mData;
+        data.fabricId = fabricId;
 
         decryptedDataTlvReader.Init(msgR3EncryptedPayload.data(), msgR3EncryptedPayload.size());
         SuccessOrExit(err = ParseSigma3TBEData(decryptedDataTlvReader, data));
@@ -1967,7 +2276,7 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
                                                             data.initiatorICAC.size(), // initiatorICAC
                                                             kP256_PublicKey_Length,    // initiatorEphPubKey
                                                             kP256_PublicKey_Length     // responderEphPubKey
-        );
+        ) + kTBSKyberOverhead;
 
         VerifyOrExit(data.msgR3Signed.Alloc(msgR3SignedLen), err = CHIP_ERROR_NO_MEMORY);
         data.msgR3SignedSpan = MutableByteSpan{ data.msgR3Signed.Get(), msgR3SignedLen };
@@ -1975,15 +2284,6 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
         SuccessOrExit(err = ConstructTBSData(data.initiatorNOC, data.initiatorICAC, ByteSpan(mRemotePubKey, mRemotePubKey.Length()),
                                              ByteSpan(mEphemeralKey->Pubkey(), mEphemeralKey->Pubkey().Length()),
                                              data.msgR3SignedSpan));
-
-        // Prepare for Step 4/5
-        {
-            MutableByteSpan fabricRCAC{ data.rootCertBuf };
-            SuccessOrExit(err = mFabricsTable->FetchRootCert(mFabricIndex, fabricRCAC));
-            data.fabricRCAC = fabricRCAC;
-            // TODO probably should make SetEffectiveTime static and call closer to VerifyCredentials
-            SuccessOrExit(err = SetEffectiveTime());
-        }
 
         // Copy remaining needed data into work structure
         {
@@ -2009,6 +2309,22 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
             SuccessOrExit(err = signedDataTlvReader.ExitContainer(containerType));
         }
 
+        // Nothing points into the decrypted blob any more (NOC/ICAC re-pointed above, the
+        // signatures were copied into `data`): free it before fetching the ~4 KB RCAC.
+        msgR3Encrypted.Free();
+        msgR3EncryptedPayload = MutableByteSpan();
+        msgR3MIC              = ByteSpan();
+
+        // Prepare for Step 4/5
+        {
+            VerifyOrExit(data.rootCertBuf.Alloc(Credentials::kMaxCHIPCertLength), err = CHIP_ERROR_NO_MEMORY);
+            MutableByteSpan fabricRCAC{ data.rootCertBuf.Get(), Credentials::kMaxCHIPCertLength };
+            SuccessOrExit(err = mFabricsTable->FetchRootCert(mFabricIndex, fabricRCAC));
+            data.fabricRCAC = fabricRCAC;
+            // TODO probably should make SetEffectiveTime static and call closer to VerifyCredentials
+            SuccessOrExit(err = SetEffectiveTime());
+        }
+
         SuccessOrExit(err = helper->ScheduleWork());
         mHandleSigma3Helper = helper;
         mExchangeCtxt.Value()->WillSendMessage();
@@ -2018,6 +2334,8 @@ CHIP_ERROR CASESession::HandleSigma3a(System::PacketBufferHandle && msg)
 exit:
     if (err != CHIP_NO_ERROR)
     {
+        // Error source locations are compiled out on embedded targets; keep the failure visible.
+        ChipLogError(SecureChannel, "HandleSigma3a failed: %" CHIP_ERROR_FORMAT, err.Format());
         SendStatusReport(mExchangeCtxt, kProtocolCodeInvalidParam);
     }
 
@@ -2036,10 +2354,14 @@ CHIP_ERROR CASESession::ParseSigma3(ContiguousBufferTLVReader & tlvReader,
     // Fetch encrypted data
     ReturnErrorOnFailure(tlvReader.Next(AsTlvContextTag(Sigma3Tags::kEncrypted3)));
 
-    size_t maxMsgR3SignedEncLen = EstimateStructOverhead(kMaxCHIPCertLength,           // initiatorNOC
-                                                         kMaxCHIPCertLength,           // initiatorICAC
-                                                         kMax_ECDSA_Signature_Length,  // signature
-                                                         kCaseOverheadForFutureTBEData // extra bytes for future-proofing
+    size_t maxMsgR3SignedEncLen = EstimateStructOverhead(kMaxCHIPCertLength,                  // initiatorNOC
+                                                         kMaxCHIPCertLength,                  // initiatorICAC
+                                                         kMax_ECDSA_Signature_Length,         // signature
+                                                         kCaseOverheadForFutureTBEData        // extra bytes for future-proofing
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+                                                         ,
+                                                         Crypto::kDilithium_Signature_Length // dilithiumSignature
+#endif
     );
 
     size_t msgR3EncryptedLenWithTag = tlvReader.GetLength();
@@ -2087,6 +2409,25 @@ CHIP_ERROR CASESession::ParseSigma3TBEData(ContiguousBufferTLVReader & decrypted
     ReturnErrorOnFailure(decryptedDataTlvReader.GetBytes(outHandleSigma3TBEData.tbsData3Signature.Bytes(),
                                                          outHandleSigma3TBEData.tbsData3Signature.Length()));
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Optional ML-DSA signature, written by an initiator on a hybrid fabric.
+    CHIP_ERROR nextErr = decryptedDataTlvReader.Next();
+    if (nextErr == CHIP_NO_ERROR && decryptedDataTlvReader.GetTag() == AsTlvContextTag(TBEDataTags::kDilithiumSignature))
+    {
+        ByteSpan sigSpan;
+        ReturnErrorOnFailure(decryptedDataTlvReader.GetByteView(sigSpan));
+        VerifyOrReturnError(sigSpan.size() == Crypto::kDilithium_Signature_Length, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        ReturnErrorOnFailure(outHandleSigma3TBEData.dilithiumSignature.SetLength(sigSpan.size()));
+        memcpy(outHandleSigma3TBEData.dilithiumSignature.Bytes(), sigSpan.data(), sigSpan.size());
+
+        outHandleSigma3TBEData.dilithiumPresent = true;
+    }
+    else if (nextErr != CHIP_END_OF_TLV && nextErr != CHIP_NO_ERROR)
+    {
+        return nextErr;
+    }
+#endif
+
     ReturnErrorOnFailure(decryptedDataTlvReader.ExitContainer(containerType));
 
     return CHIP_NO_ERROR;
@@ -2100,13 +2441,33 @@ CHIP_ERROR CASESession::HandleSigma3b(HandleSigma3Data & data, bool & cancel)
     CompressedFabricId unused;
     FabricId initiatorFabricId;
     P256PublicKey initiatorPublicKey;
+    // PQC: initiator's ML-DSA key, certified by the hybrid chain (span into initiatorNOC); empty on a classical fabric.
+    ByteSpan initiatorAltPublicKey;
     ReturnErrorOnFailure(FabricTable::VerifyCredentials(data.initiatorNOC, data.initiatorICAC, data.fabricRCAC, data.validContext,
-                                                        unused, initiatorFabricId, data.initiatorNodeId, initiatorPublicKey));
+                                                        unused, initiatorFabricId, data.initiatorNodeId, initiatorPublicKey,
+                                                        nullptr, &initiatorAltPublicKey));
     VerifyOrReturnError(data.fabricId == initiatorFabricId, CHIP_ERROR_INVALID_CASE_PARAMETER);
 
     // Step 7 - Validate Signature
     ReturnErrorOnFailure(initiatorPublicKey.ECDSA_validate_msg_signature(data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(),
                                                                          data.tbsData3Signature));
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // A hybrid fabric's NOC certifies an ML-DSA key: its signature is then mandatory (fail closed).
+    if (!initiatorAltPublicKey.empty())
+    {
+        VerifyOrReturnError(data.dilithiumPresent, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        ChipLogProgress(SecureChannel,
+                        "[PQC] CASE Sigma3: verifying initiator's " CHIP_PQC_DILITHIUM_NAME " signature against its NOC key");
+        ReturnErrorOnFailure(Crypto::DilithiumKeypair::VerifyRaw(
+            initiatorAltPublicKey.data(), initiatorAltPublicKey.size(), data.msgR3SignedSpan.data(), data.msgR3SignedSpan.size(),
+            data.dilithiumSignature.ConstBytes(), data.dilithiumSignature.Length()));
+    }
+    else
+    {
+        ChipLogProgress(SecureChannel, "[PQC] CASE Sigma3: classical-only fabric, ECDSA only");
+    }
+#endif
 
     return CHIP_NO_ERROR;
 }
@@ -2131,6 +2492,15 @@ CHIP_ERROR CASESession::HandleSigma3c(HandleSigma3Data & data, CHIP_ERROR status
         SuccessOrExit(err = ExtractCATsFromOpCert(data.initiatorNOC, mPeerCATs));
     }
 
+    // Peer certs and TBS data are no longer needed: release ~8 KB (PQC) before resumption save,
+    // the status report and session activation instead of after Finish().
+    data.initiatorNOC  = ByteSpan();
+    data.initiatorICAC = ByteSpan();
+    data.fabricRCAC    = ByteSpan();
+    data.msgR3SignedSpan = MutableByteSpan();
+    data.msgR3Signed.Free();
+    data.rootCertBuf.Free();
+
     if (mSessionResumptionStorage != nullptr)
     {
         CHIP_ERROR err2 = mSessionResumptionStorage->Save(GetPeer(), mNewResumptionId, mSharedSecret, mPeerCATs);
@@ -2144,6 +2514,12 @@ CHIP_ERROR CASESession::HandleSigma3c(HandleSigma3Data & data, CHIP_ERROR status
     SendStatusReport(mExchangeCtxt, kProtocolCodeSuccess);
 
     mState = State::kFinished;
+
+#if CHIP_CASE_BENCHMARK
+    // Before Finish(): the delegate may release the session, and Clear() would then abort the benchmark.
+    MatterCaseBenchmarkOnResponderSessionEstablished();
+#endif // CHIP_CASE_BENCHMARK
+
     Finish();
 
 exit:
@@ -2165,6 +2541,31 @@ CHIP_ERROR CASESession::DeriveSigmaKey(const ByteSpan & salt, const ByteSpan & i
 {
     return mSessionManager->GetSessionKeystore()->DeriveKey(mSharedSecret, salt, info, key.KeyHandle());
 }
+
+#if CHIP_CRYPTO_PQC
+CHIP_ERROR CASESession::MixKyberSharedSecretIntoMainSecret()
+{
+    // The session-key derivation step uses mSharedSecret (a P256ECDHDerivedSecret of 32 B).
+    // Bind the PQC exchange to every downstream HKDF by replacing it with SHA-256(ECDH || ML-KEM).
+    VerifyOrReturnError(mKyberSecretReady, CHIP_ERROR_INCORRECT_STATE);
+
+    Crypto::Hash_SHA256_stream hash;
+    ReturnErrorOnFailure(hash.Begin());
+    ReturnErrorOnFailure(hash.AddData(ByteSpan(mSharedSecret.ConstBytes(), mSharedSecret.Length())));
+    ReturnErrorOnFailure(hash.AddData(ByteSpan(mKyberSharedSecret.ConstBytes(), mKyberSharedSecret.Length())));
+
+    uint8_t mixed[Crypto::kSHA256_Hash_Length];
+    MutableByteSpan mixedSpan(mixed);
+    ReturnErrorOnFailure(hash.Finish(mixedSpan));
+
+    static_assert(sizeof(mixed) == 32, "P256ECDHDerivedSecret is 32 bytes; SHA-256 output is 32 bytes");
+    ReturnErrorOnFailure(mSharedSecret.SetLength(sizeof(mixed)));
+    memcpy(mSharedSecret.Bytes(), mixed, sizeof(mixed));
+
+    ChipLogProgress(SecureChannel, "[PQC] CASE: mixed " CHIP_PQC_KYBER_NAME " shared secret into session-key input material");
+    return CHIP_NO_ERROR;
+}
+#endif
 
 CHIP_ERROR CASESession::ConstructSaltSigma2(const ByteSpan & rand, const Crypto::P256PublicKey & pubkey, const ByteSpan & ipk,
                                             MutableByteSpan & salt)
@@ -2265,6 +2666,22 @@ CHIP_ERROR CASESession::ConstructTBSData(const ByteSpan & senderNOC, const ByteS
     }
     ReturnErrorOnFailure(tlvWriter.Put(AsTlvContextTag(TBSDataTags::kSenderPubKey), senderPubKey));
     ReturnErrorOnFailure(tlvWriter.Put(AsTlvContextTag(TBSDataTags::kReceiverPubKey), receiverPubKey));
+#if CHIP_CRYPTO_PQC
+    // Both sides must sign/verify the same view: the initiator its *own* sent pubkey, the responder the one it received.
+    // A stripped pubkey or ciphertext thus yields different TBS data on each side and the signatures fail (no downgrade).
+    const bool isInitiator = (mRole == CryptoContext::SessionRole::kInitiator);
+    const KyberPublicKey * kyberPub =
+        isInitiator ? (mKyberKeypairInitialized ? &mKyberLocalPubKey : nullptr) : (mKyberRemotePubKeyValid ? &mKyberRemotePubKey : nullptr);
+    if (kyberPub != nullptr)
+    {
+        ReturnErrorOnFailure(
+            tlvWriter.Put(AsTlvContextTag(TBSDataTags::kKyberPubKey), ByteSpan(kyberPub->ConstBytes(), kyberPub->Length())));
+    }
+    if (mKyberSecretReady)
+    {
+        ReturnErrorOnFailure(tlvWriter.Put(AsTlvContextTag(TBSDataTags::kKyberCiphertext), ByteSpan(mKyberCiphertext)));
+    }
+#endif
     ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriter.Finalize());
     outTbsData.reduce_size(static_cast<size_t>(tlvWriter.GetLengthWritten()));
@@ -2422,6 +2839,17 @@ CHIP_ERROR CASESession::ParseSigma1(TLV::ContiguousBufferTLVReader & tlvReader, 
                             CHIP_ERROR_INVALID_CASE_PARAMETER);
         err = tlvReader.Next();
     }
+
+#if CHIP_CRYPTO_PQC
+    if (err == CHIP_NO_ERROR && tlvReader.GetTag() == AsTlvContextTag(Sigma1Tags::kInitiatorKyberPubKey))
+    {
+        ReturnErrorOnFailure(tlvReader.GetByteView(outParsedSigma1.initiatorKyberPubKey));
+        VerifyOrReturnError(outParsedSigma1.initiatorKyberPubKey.size() == Crypto::kKyber_PublicKey_Length,
+                            CHIP_ERROR_INVALID_CASE_PARAMETER);
+        outParsedSigma1.initiatorKyberPubKeyPresent = true;
+        err                                         = tlvReader.Next();
+    }
+#endif
 
     if (err == CHIP_END_OF_TLV)
     {

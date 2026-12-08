@@ -85,6 +85,33 @@ namespace Internal {
 
 namespace {
 
+// Wi-Fi/BLE coex and long PQC dispatches can starve BLE connection events; the central's default
+// supervision timeout (BlueZ: 420 ms) then drops the link (HCI 0x08). Ask for 6 s, and retry when
+// the request loses an LL procedure collision with the central (HCI 0x2A).
+// Once Wi-Fi is up, BLE is nearly idle but its connection events still take the shared radio from
+// Wi-Fi (software coex), and the ~7 KB fragmented CASE messages get lost. Peripheral latency lets the
+// ESP32 skip up to kWiFiUpLatency events when it has nothing to send (6 s >= 2*(1+20)*50 ms).
+constexpr uint16_t kSupervisionTimeout10ms = 600;
+constexpr uint16_t kWiFiUpLatency          = 20;
+uint8_t sConnUpdateRetries                 = 0;
+uint16_t sWantedLatency                    = 0;
+uint16_t sConnHandle                       = BLE_HS_CONN_HANDLE_NONE;
+
+void RequestConnParams(uint16_t connHandle)
+{
+    const struct ble_gap_upd_params connParams = { .itvl_min            = 24,
+                                                   .itvl_max            = 40,
+                                                   .latency             = sWantedLatency,
+                                                   .supervision_timeout = kSupervisionTimeout10ms,
+                                                   .min_ce_len          = 0,
+                                                   .max_ce_len          = 0 };
+    int rc = ble_gap_update_params(connHandle, &connParams);
+    if (rc != 0)
+    {
+        ChipLogError(DeviceLayer, "ble_gap_update_params failed: %d", rc);
+    }
+}
+
 #ifdef CONFIG_ENABLE_ESP32_BLE_CONTROLLER
 static constexpr uint16_t kNewConnectionScanTimeout = 60;
 static constexpr uint16_t kConnectTimeout           = 20;
@@ -371,8 +398,16 @@ void BLEManagerImpl::_OnPlatformEvent(const ChipDeviceEvent * event)
         HandleConnectionError(event->CHIPoBLEConnectionError.ConId, event->CHIPoBLEConnectionError.Reason);
         break;
 
-    case DeviceEventType::kServiceProvisioningChange:
     case DeviceEventType::kWiFiConnectivityChange:
+        if (event->WiFiConnectivityChange.Result == kConnectivity_Established && sConnHandle != BLE_HS_CONN_HANDLE_NONE)
+        {
+            // Free the radio for Wi-Fi (CASE runs over IP); the BLE link only carries the ConnectNetwork response now.
+            sWantedLatency     = kWiFiUpLatency;
+            sConnUpdateRetries = 0;
+            RequestConnParams(sConnHandle);
+        }
+        [[fallthrough]];
+    case DeviceEventType::kServiceProvisioningChange:
         // Force the advertising configuration to be refreshed to reflect new provisioning state.
         ChipLogProgress(DeviceLayer, "Updating advertising data");
         mFlags.Clear(Flags::kAdvertisingConfigured);
@@ -841,8 +876,11 @@ void BLEManagerImpl::DriveBLEState(void)
         }
     }
 
-    // Stop the CHIPoBLE GATT service if needed.
-    if (mServiceMode != ConnectivityManager::kCHIPoBLEServiceMode_Enabled && mFlags.Has(Flags::kGATTServiceStarted))
+    // Stop the CHIPoBLE GATT service if needed. Wait for open links to close first: deiniting with a
+    // pending terminate makes ble_hs_stop skip it (EALREADY) and the controller asserts in r_rwble_reset.
+    // HandleGAPDisconnect reschedules DriveBLEState once the link is gone.
+    if (mServiceMode != ConnectivityManager::kCHIPoBLEServiceMode_Enabled && mFlags.Has(Flags::kGATTServiceStarted) &&
+        mNumGAPCons == 0)
     {
         DeinitESPBleLayer();
         mFlags.ClearAll().Set(Flags::kBleDeinitAndMemReleased);
@@ -1688,6 +1726,12 @@ CHIP_ERROR BLEManagerImpl::HandleGAPPeripheralConnect(struct ble_gap_event * gap
 
     // Track the number of active GAP connections.
     mNumGAPCons++;
+
+    sConnUpdateRetries = 0;
+    sWantedLatency     = 0;
+    sConnHandle        = gapEvent->connect.conn_handle;
+    RequestConnParams(sConnHandle);
+
     err = SetSubscribed(gapEvent->connect.conn_handle);
     VerifyOrExit(err != CHIP_ERROR_NO_MEMORY, err = CHIP_NO_ERROR);
     SuccessOrExit(err);
@@ -1718,8 +1762,13 @@ CHIP_ERROR BLEManagerImpl::HandleGAPConnect(struct ble_gap_event * gapEvent)
 
 CHIP_ERROR BLEManagerImpl::HandleGAPDisconnect(struct ble_gap_event * gapEvent)
 {
-    ChipLogProgress(DeviceLayer, "BLE GAP connection terminated (con %u reason 0x%02x)", gapEvent->disconnect.conn.conn_handle,
-                    gapEvent->disconnect.reason);
+    ChipLogError(DeviceLayer, "BLE GAP connection terminated (con %u reason 0x%02x)", gapEvent->disconnect.conn.conn_handle,
+                 gapEvent->disconnect.reason);
+
+    if (gapEvent->disconnect.conn.conn_handle == sConnHandle)
+    {
+        sConnHandle = BLE_HS_CONN_HANDLE_NONE;
+    }
 
     // Update the number of GAP connections.
     if (mNumGAPCons > 0)
@@ -1859,6 +1908,24 @@ int BLEManagerImpl::ble_svr_gap_event(struct ble_gap_event * event, void * arg)
             SuccessOrExit(err);
         }
         break;
+
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        // PQC debugging: show whether the central applied our 6 s supervision timeout (HCI 0x08 drops).
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0)
+        {
+            ChipLogError(DeviceLayer, "BLE conn update status=%d itvl=%u (x1.25 ms) latency=%u supervision_timeout=%u (x10 ms)",
+                         event->conn_update.status, desc.conn_itvl, desc.conn_latency, desc.supervision_timeout);
+            // The colliding procedure has finished by now, so a retry goes through.
+            if ((desc.supervision_timeout < kSupervisionTimeout10ms || desc.conn_latency != sWantedLatency) &&
+                sConnUpdateRetries < 3)
+            {
+                sConnUpdateRetries++;
+                RequestConnParams(event->conn_update.conn_handle);
+            }
+        }
+        break;
+    }
 
     case BLE_GAP_EVENT_MTU:
         ESP_LOGD(TAG, "BLE_GAP_EVENT_MTU = %d channel id = %d", event->mtu.value, event->mtu.channel_id);

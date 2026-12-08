@@ -16,14 +16,17 @@
  */
 
 #include "CHIPCert_error_test_vectors.h"
+#include <credentials/CHIPCert.h> // CHIP_PQC_NOC_ALTSIG
 
 namespace chip {
 namespace TestCerts {
 
 const ByteSpan gTestCert_X509ToChip_ErrorCases[] = {
+#if !CHIP_PQC_NOC_ALTSIG // PQC raises kMaxCHIPCertLength/kMaxDERCertLength, so these now fit
     ByteSpan(sChipTest_NOC_Oversized_Cert_DER),
     ByteSpan(sChipTest_ICAC_Oversized_Cert_DER),
     ByteSpan(sChipTest_RCAC_Oversized_Cert_DER),
+#endif
     ByteSpan(sChipTest_NOC_Cert_Version_V2_Cert_DER),
     ByteSpan(sChipTest_ICAC_Cert_Version_V2_Cert_DER),
     ByteSpan(sChipTest_RCAC_Cert_Version_V2_Cert_DER),
@@ -74,9 +77,11 @@ const ByteSpan gTestCert_X509ToChip_ErrorCases[] = {
 };
 
 const ByteSpan gTestCert_ChipToX509_ErrorCases[] = {
+#if !CHIP_PQC_NOC_ALTSIG // PQC raises kMaxCHIPCertLength/kMaxDERCertLength, so these now fit
     ByteSpan(sChipTest_NOC_Oversized_Cert_CHIP),
     ByteSpan(sChipTest_ICAC_Oversized_Cert_CHIP),
     ByteSpan(sChipTest_RCAC_Oversized_Cert_CHIP),
+#endif
     ByteSpan(sChipTest_NOC_Serial_Number_Missing_Cert_CHIP),
     ByteSpan(sChipTest_ICAC_Serial_Number_Missing_Cert_CHIP),
     ByteSpan(sChipTest_RCAC_Serial_Number_Missing_Cert_CHIP),
@@ -163,9 +168,11 @@ const ByteSpan gTestCert_ChipCertLoad_ErrorCases[] = {
 };
 
 const ByteSpan gTestCert_ValidateChipRCAC_ErrorCases[] = {
+#if !CHIP_PQC_NOC_ALTSIG // PQC raises kMaxCHIPCertLength/kMaxDERCertLength, so these now fit
     ByteSpan(sChipTest_NOC_Oversized_Cert_CHIP),
     ByteSpan(sChipTest_ICAC_Oversized_Cert_CHIP),
     ByteSpan(sChipTest_RCAC_Oversized_Cert_CHIP),
+#endif
     ByteSpan(sChipTest_NOC_Serial_Number_Missing_Cert_CHIP),
     ByteSpan(sChipTest_ICAC_Serial_Number_Missing_Cert_CHIP),
     ByteSpan(sChipTest_RCAC_Serial_Number_Missing_Cert_CHIP),

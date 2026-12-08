@@ -59,6 +59,10 @@
 #include <platform/ESP32/ESP32SecureCertDACProvider.h>
 #endif
 
+#if CHIP_CASE_BENCHMARK
+#include "measure_trigger.h"
+#endif
+
 #if CONFIG_ESP_INSIGHTS_ENABLED && CONFIG_CHIP_ENABLE_ESP_DIAGNOSTICS
 #include <insights-delegate.h>
 #define START_TIMEOUT_MS 10000
@@ -147,6 +151,13 @@ static void InitServer(intptr_t context)
 
 extern "C" void app_main()
 {
+#if CHIP_CASE_BENCHMARK
+    measure_trigger_init();
+    measure_done_complete(); // force DONE idle at boot; measure_trigger_init() leaves it HIGH/busy
+#endif
+
+    ESP_LOGI(TAG, "HEAP app_main start: %u", (unsigned) esp_get_free_heap_size());
+
     // Initialize the ESP NVS layer.
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK)
@@ -182,6 +193,8 @@ extern "C" void app_main()
     }
 #endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
 
+    ESP_LOGI(TAG, "HEAP after WiFi stack init: %u", (unsigned) esp_get_free_heap_size());
+
     DeviceLayer::SetDeviceInfoProvider(&gExampleDeviceInfoProvider);
 
     CHIPDeviceManager & deviceMgr = CHIPDeviceManager::GetInstance();
@@ -191,6 +204,8 @@ extern "C" void app_main()
         ESP_LOGE(TAG, "device.Init() failed: %s", ErrorStr(error));
         return;
     }
+
+    ESP_LOGI(TAG, "HEAP after deviceMgr.Init (BLE/Matter stack): %u", (unsigned) esp_get_free_heap_size());
 
 #if CONFIG_ENABLE_ESP32_FACTORY_DATA_PROVIDER
     SetCommissionableDataProvider(&sFactoryDataProvider);

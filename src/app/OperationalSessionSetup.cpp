@@ -40,6 +40,10 @@
 #include <system/SystemLayer.h>
 #include <tracing/metric_event.h>
 
+#ifndef CHIP_PQC_USE_TCP
+#define CHIP_PQC_USE_TCP 0
+#endif
+
 using namespace chip::Callback;
 using chip::AddressResolve::NodeLookupRequest;
 using chip::AddressResolve::Resolver;
@@ -312,9 +316,11 @@ CHIP_ERROR OperationalSessionSetup::EstablishConnection(const ResolveResult & re
             std::max(config.mActiveRetransTimeout, System::Clock::Milliseconds32(mInitParams.minimumLITBackoffInterval.ValueOr(0)));
     }
 #if INET_CONFIG_ENABLE_TCP_ENDPOINT
-    if (mTransportPayloadCapability == TransportPayloadCapability::kLargePayload)
+    // CHIP_PQC_USE_TCP (GN arg chip_pqc_use_tcp): always run CASE over TCP, even if the peer's
+    // DNS-SD record lacks the TCP "T" key; PQC handshake messages do not fit one UDP datagram.
+    if (mTransportPayloadCapability == TransportPayloadCapability::kLargePayload || CHIP_PQC_USE_TCP)
     {
-        if (result.supportsTcpServer)
+        if (result.supportsTcpServer || CHIP_PQC_USE_TCP)
         {
             // Set the transport type for carrying large payloads
             mDeviceAddress.SetTransportType(chip::Transport::Type::kTcp);

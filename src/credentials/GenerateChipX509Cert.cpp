@@ -250,8 +250,12 @@ exit:
 }
 
 CHIP_ERROR EncodeExtensions(CertType certType, const Crypto::P256PublicKey & SKI, const Crypto::P256PublicKey & AKI,
-                            const Optional<FutureExtension> & futureExt, ASN1Writer & writer)
+                            const X509CertRequestParams & requestParams, const ByteSpan * altSignature, ASN1Writer & writer)
 {
+    const Optional<FutureExtension> & futureExt = requestParams.FutureExt;
+#if !CHIP_PQC_NOC_ALTSIG
+    (void) altSignature;
+#endif
     CHIP_ERROR err = CHIP_NO_ERROR;
 
     ASN1_START_CONSTRUCTED(kASN1TagClass_ContextSpecific, 3)
@@ -288,6 +292,20 @@ CHIP_ERROR EncodeExtensions(CertType certType, const Crypto::P256PublicKey & SKI
             ReturnErrorOnFailure(EncodeAuthorityKeyIdentifierExtension(AKI, writer));
 
             ReturnErrorOnFailure(EncodeFutureExtension(futureExt, writer));
+
+#if CHIP_PQC_NOC_ALTSIG
+            if (!requestParams.AltSubjectPublicKey.empty())
+            {
+                ReturnErrorOnFailure(EncodeFutureExtension(
+                    MakeOptional(FutureExtension{ ByteSpan(kOID_PQC_AltPublicKey), requestParams.AltSubjectPublicKey }), writer));
+            }
+            // Must stay the last extension: the alt-signature covers the TBS encoded without it.
+            if (altSignature != nullptr)
+            {
+                ReturnErrorOnFailure(
+                    EncodeFutureExtension(MakeOptional(FutureExtension{ ByteSpan(kOID_PQC_AltSignature), *altSignature }), writer));
+            }
+#endif
         }
         ASN1_END_SEQUENCE;
     }
@@ -332,8 +350,9 @@ exit:
     return err;
 }
 
+// altSignature: nullptr omits the PQC alt-signature extension (that encoding is the "preTBS" it signs).
 CHIP_ERROR EncodeTBSCert(const X509CertRequestParams & requestParams, const Crypto::P256PublicKey & subjectPubkey,
-                         const Crypto::P256PublicKey & issuerPubkey, ASN1Writer & writer)
+                         const Crypto::P256PublicKey & issuerPubkey, const ByteSpan * altSignature, ASN1Writer & writer)
 {
     CHIP_ERROR err = CHIP_NO_ERROR;
     CertType certType;
@@ -374,7 +393,7 @@ CHIP_ERROR EncodeTBSCert(const X509CertRequestParams & requestParams, const Cryp
         ReturnErrorOnFailure(EncodeSubjectPublicKeyInfo(subjectPubkey, writer));
 
         // certificate extensions
-        ReturnErrorOnFailure(EncodeExtensions(certType, subjectPubkey, issuerPubkey, requestParams.FutureExt, writer));
+        ReturnErrorOnFailure(EncodeExtensions(certType, subjectPubkey, issuerPubkey, requestParams, altSignature, writer));
     }
     ASN1_END_SEQUENCE;
 
@@ -443,9 +462,27 @@ CHIP_ERROR NewChipX509Cert(const X509CertRequestParams & requestParams, const Cr
 {
     CHIP_ERROR err = CHIP_NO_ERROR;
     ASN1Writer writer;
+    const ByteSpan * altSigPtr = nullptr;
+
+#if CHIP_PQC_NOC_ALTSIG
+    // Hybrid PQC: ML-DSA-sign SHA-256(preTBS), where preTBS = TBS without the alt-signature ext.
+    Crypto::DilithiumSignature altSig;
+    ByteSpan altSigSpan;
+    if (requestParams.AltIssuerKeypair != nullptr)
+    {
+        writer.Init(x509Cert);
+        ReturnErrorOnFailure(EncodeTBSCert(requestParams, subjectPubkey, issuerKeypair.Pubkey(), nullptr, writer));
+        uint8_t preTbsHash[kSHA256_Hash_Length];
+        ReturnErrorOnFailure(Hash_SHA256(x509Cert.data(), writer.GetLengthWritten(), preTbsHash));
+        ReturnErrorOnFailure(requestParams.AltIssuerKeypair->Sign(preTbsHash, sizeof(preTbsHash), altSig));
+        altSigSpan = ByteSpan(altSig.ConstBytes(), altSig.Length());
+        altSigPtr  = &altSigSpan;
+    }
+#endif
+
     writer.Init(x509Cert);
 
-    ReturnErrorOnFailure(EncodeTBSCert(requestParams, subjectPubkey, issuerKeypair.Pubkey(), writer));
+    ReturnErrorOnFailure(EncodeTBSCert(requestParams, subjectPubkey, issuerKeypair.Pubkey(), altSigPtr, writer));
 
     Crypto::P256ECDSASignature signature;
     ReturnErrorOnFailure(issuerKeypair.ECDSA_sign_msg(x509Cert.data(), writer.GetLengthWritten(), signature));
@@ -454,7 +491,7 @@ CHIP_ERROR NewChipX509Cert(const X509CertRequestParams & requestParams, const Cr
 
     ASN1_START_SEQUENCE
     {
-        ReturnErrorOnFailure(EncodeTBSCert(requestParams, subjectPubkey, issuerKeypair.Pubkey(), writer));
+        ReturnErrorOnFailure(EncodeTBSCert(requestParams, subjectPubkey, issuerKeypair.Pubkey(), altSigPtr, writer));
 
         ASN1_START_SEQUENCE
         {

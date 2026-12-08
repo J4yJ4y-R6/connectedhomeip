@@ -77,6 +77,28 @@ chip_gn_arg_append("esp32_cc"              "\"${CMAKE_C_COMPILER}\"")
 chip_gn_arg_append("esp32_cxx"             "\"${CMAKE_CXX_COMPILER}\"")
 chip_gn_arg_append("esp32_cpu"             "\"esp32\"")
 chip_gn_arg_bool("is_debug"                ${is_debug})
+if(NOT DEFINED MATTERBENCH_PQC)
+    set(MATTERBENCH_PQC TRUE)
+endif()
+chip_gn_arg_bool("chip_crypto_pqc"         ${MATTERBENCH_PQC})
+if(NOT DEFINED MATTERBENCH_PQC_DILITHIUM)
+    set(MATTERBENCH_PQC_DILITHIUM ${MATTERBENCH_PQC})
+endif()
+chip_gn_arg_bool("chip_crypto_pqc_dilithium" ${MATTERBENCH_PQC_DILITHIUM})
+# PQC level: ML-KEM K = 2/3/4 (512/768/1024), ML-DSA mode = 2/3/5 (44/65/87). Default: 512/44
+if(NOT DEFINED MATTERBENCH_PQC_KYBER_K)
+    set(MATTERBENCH_PQC_KYBER_K 2)
+endif()
+if(NOT DEFINED MATTERBENCH_PQC_DILITHIUM_MODE)
+    set(MATTERBENCH_PQC_DILITHIUM_MODE 2)
+endif()
+chip_gn_arg_append("chip_pqc_kyber_k"       ${MATTERBENCH_PQC_KYBER_K})
+chip_gn_arg_append("chip_pqc_dilithium_mode" ${MATTERBENCH_PQC_DILITHIUM_MODE})
+
+if(NOT DEFINED MATTERBENCH_CASE_INSTRUMENTATION)
+    set(MATTERBENCH_CASE_INSTRUMENTATION FALSE)
+endif()
+chip_gn_arg_bool("chip_case_benchmark"     ${MATTERBENCH_CASE_INSTRUMENTATION})
 
 # Use PSA Crypto backend for esp-idf v6.0 and onwards
 # esp-idf v6.0 and onwards migrated to mbedTLS 4.x where PSA is the crypto backend primary interface
@@ -370,6 +392,14 @@ set(filter_out "-DHAVE_CONFIG_H" "-DIDF_VER=\\\"${idf_ver}\\\"" )
 # CMake adds config include dir relative to build directory.
 # Make sure full path is given to CHIP build.
 list(APPEND filter_out "-Iconfig")
+
+# These are defined for GN targets via their own `defines`; passing the app-level
+# -D copies too causes "redefined" errors (1 vs true).
+list(APPEND filter_out "-DCHIP_CASE_BENCHMARK=0" "-DCHIP_CASE_BENCHMARK=1"
+                       "-DCHIP_CRYPTO_PQC=0" "-DCHIP_CRYPTO_PQC=1"
+                       "-DCHIP_CRYPTO_PQC_DILITHIUM=0" "-DCHIP_CRYPTO_PQC_DILITHIUM=1"
+                       "-DCHIP_PQC_KYBER_K=2" "-DCHIP_PQC_KYBER_K=3" "-DCHIP_PQC_KYBER_K=4"
+                       "-DCHIP_PQC_DILITHIUM_MODE=2" "-DCHIP_PQC_DILITHIUM_MODE=3" "-DCHIP_PQC_DILITHIUM_MODE=5")
 idf_build_get_property(config_dir CONFIG_DIR)
 target_compile_options(${COMPONENT_LIB} PRIVATE "-I${config_dir}")
 

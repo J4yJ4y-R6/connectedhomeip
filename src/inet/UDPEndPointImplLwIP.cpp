@@ -146,8 +146,22 @@ CHIP_ERROR UDPEndPointImplLwIP::SendMsgImpl(const IPPacketInfo * pktInfo, System
         // the UDP/IP/netif layers, which normally modifies the packet. We need to clone
         // msg into a fresh object in this case, and queues that for transmission, leaving
         // the original msg available after return.
-        msg = msg.CloneData();
-        VerifyOrReturnError(!msg.IsNull(), CHIP_ERROR_NO_MEMORY);
+        if (!msg->HasChainedBuffer())
+        {
+            // PQC fork: reference the retained payload instead of copying it (a hybrid Sigma2 is
+            // ~6.5 KB and the copy exhausted the ESP32 heap). lwIP cannot prepend headers to a
+            // PBUF_REF, so udp_sendto chains its own header pbuf and leaves the payload untouched;
+            // fragmentation / the netif copy the data before udp_sendto returns.
+            struct pbuf * ref = pbuf_alloc(PBUF_RAW, static_cast<uint16_t>(msg->DataLength()), PBUF_REF);
+            VerifyOrReturnError(ref != nullptr, CHIP_ERROR_NO_MEMORY);
+            ref->payload = msg->Start();
+            msg          = System::PacketBufferHandle::Adopt(ref); // the retainer keeps the original alive
+        }
+        else
+        {
+            msg = msg.CloneData();
+            VerifyOrReturnError(!msg.IsNull(), CHIP_ERROR_NO_MEMORY);
+        }
     }
 
     CHIP_ERROR res = CHIP_NO_ERROR;
@@ -353,6 +367,8 @@ void UDPEndPointImplLwIP::LwIPReceiveUDPMessage(void * arg, struct udp_pcb * pcb
             ChipLogError(Inet, "No memory to flatten incoming packet buffer chain of size %u", buf->TotalLength());
             return;
         }
+        // Read() is a raw copy; without this the flattened buffer has length 0 (hit by IP-reassembled PQC Sigma3).
+        copy->SetDataLength(messageSize);
         buf = std::move(copy);
     }
 

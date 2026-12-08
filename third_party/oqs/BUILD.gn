@@ -1,0 +1,132 @@
+# Standalone OQS-API shim over PQClean (FIPS 203 / FIPS 204):
+#   ML-KEM-512/768/1024: pqclean/crypto_kem/ml-kem-*/clean   (chip_pqc_kyber_k = 2/3/4)
+#                        on ESP32 the IND-CPA/KEM layer and Keccak come from
+#                        mlkem-opt/ (measure-esp's low-stack, malloc-free variant)
+#   ML-DSA-44/65/87:     mldsa-native/ (liboqs vendored copy; chip_pqc_dilithium_mode = 2/3/5),
+#                        REDUCE_RAM on ESP32, configured by mldsa_config/mldsa_config.h
+# The symlinks point into the thesis repo (../../../PQClean, ../../../measure-esp/..., ../../../liboqs/...).
+# No BoringSSL dependency — portable C, works on ESP32 (mbedTLS) and Linux.
+
+import("//build_overrides/chip.gni")
+import("${chip_root}/src/crypto/crypto.gni")
+
+# PQClean keeps polynomial matrices in automatic storage, so frames exceed
+# Matter's -Wstack-usage=8192 budget (ML-DSA sign() tens of KB). Both ML-DSA
+# (inline by default, optional deep-stack task, see CHIPCryptoPALPQC.cpp) and
+# ML-KEM run on the CHIP task with CONFIG_CHIP_TASK_STACK_SIZE raised to match.
+config("oqs_reference_stack_config") {
+  cflags = [ "-Wno-error=stack-usage=" ]
+}
+
+_mlkem_levels = [
+  "512",
+  "768",
+  "1024",
+]
+_mlkem_level = _mlkem_levels[chip_pqc_kyber_k - 2]
+_mlkem_dir = "pqclean/crypto_kem/ml-kem-${_mlkem_level}/clean"
+_mlkem_opt = current_os == "freertos"
+
+config("oqs_public_config") {
+  include_dirs = [ "include" ]
+  defines = [
+    "CHIP_PQC_KYBER_K=${chip_pqc_kyber_k}",
+    "CHIP_PQC_DILITHIUM_MODE=${chip_pqc_dilithium_mode}",
+  ]
+}
+
+# cflags_c, not cflags: the ESP32 toolchain passes IDF's -O2/-Os in cflags_c,
+# which comes after cflags on the command line. Appended last, so -O3 wins.
+config("mlkem_opt_speed_config") {
+  cflags_c = [
+    "-O3",
+    "-funroll-loops",
+  ]
+}
+
+# Shared SHAKE/SHA-3 (and host RNG) for PQClean. ML-KEM-opt brings its own,
+# prefixed (mlkem_opt_*) Keccak, so the two link side by side.
+source_set("pqclean_common") {
+  sources = [ "pqclean/common/fips202.c" ]
+  if (current_os != "freertos") {
+    sources += [ "pqclean/common/randombytes.c" ]
+  }
+  include_dirs = [ "pqclean/common" ]
+}
+
+# ML-DSA from mldsa-native (not PQClean): on ESP32 its MLD_CONFIG_REDUCE_RAM
+# mode keeps the matrix packed, which is what lets CASE fit in the free heap.
+source_set("mldsa") {
+  sources = [
+    "mldsa-native/src/ct.c",
+    "mldsa-native/src/debug.c",
+    "mldsa-native/src/packing.c",
+    "mldsa-native/src/poly.c",
+    "mldsa-native/src/poly_kl.c",
+    "mldsa-native/src/polyvec.c",
+    "mldsa-native/src/polyvec_lazy.c",
+    "mldsa-native/src/sign.c",
+  ]
+  include_dirs = [
+    "mldsa_config",
+    "pqclean/common",
+  ]
+  defines = [
+    "MLD_CONFIG_FILE=\"mldsa_config.h\"",
+    "CHIP_PQC_DILITHIUM_MODE=${chip_pqc_dilithium_mode}",
+  ]
+  configs += [ ":oqs_reference_stack_config" ]
+}
+
+source_set("mlkem") {
+  sources = [
+    "${_mlkem_dir}/cbd.c",
+    "${_mlkem_dir}/ntt.c",
+    "${_mlkem_dir}/poly.c",
+    "${_mlkem_dir}/polyvec.c",
+    "${_mlkem_dir}/reduce.c",
+    "${_mlkem_dir}/symmetric-shake.c",
+    "${_mlkem_dir}/verify.c",
+  ]
+  include_dirs = []
+  if (_mlkem_opt) {
+    # opt/ first so its fips202.h shadows PQClean's (same as measure-esp).
+    sources += [
+      "mlkem-opt/fips202.c",
+      "mlkem-opt/mlkem_opt.c",
+    ]
+    include_dirs += [ "mlkem-opt" ]
+    defines = [
+      "MLKEM_API_NS=PQCLEAN_MLKEM${_mlkem_level}_CLEAN",
+      "MLKEM_OPT_KECCAK_IRAM",
+    ]
+    configs += [ ":mlkem_opt_speed_config" ]
+  } else {
+    sources += [
+      "${_mlkem_dir}/indcpa.c",
+      "${_mlkem_dir}/kem.c",
+    ]
+  }
+  include_dirs += [
+    _mlkem_dir,
+    "pqclean/common",
+  ]
+  configs += [ ":oqs_reference_stack_config" ]
+}
+
+static_library("oqs") {
+  sources = [ "stub/oqs_stub.c" ]
+
+  # PQCLEAN_randombytes for both ML-KEM and ML-DSA (host: pqclean/common/randombytes.c)
+  if (current_os == "freertos") {
+    sources += [ "stub/randombytes_esp32.c" ]
+  }
+
+  public_configs = [ ":oqs_public_config" ]
+  configs += [ ":oqs_reference_stack_config" ]
+  deps = [
+    ":mldsa",
+    ":mlkem",
+    ":pqclean_common",
+  ]
+}

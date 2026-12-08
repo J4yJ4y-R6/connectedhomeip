@@ -230,6 +230,18 @@ CHIP_ERROR PersistentStorageOperationalKeystore::NewOpKeypairForFabric(FabricInd
         return err;
     }
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Independent randomness on purpose: deriving the ML-DSA seed from the P-256 key would hand
+    // it to anyone who recovers the P-256 private key (Shor), defeating the hybrid.
+    err = DRBG_get_bytes(mPendingAltSeed, sizeof(mPendingAltSeed));
+    if (err != CHIP_NO_ERROR)
+    {
+        ResetPendingKey();
+        return err;
+    }
+    mHasPendingAltSeed = true;
+#endif
+
     outCertificateSigningRequest.reduce_size(csrLength);
     mPendingFabricIndex = fabricIndex;
 
@@ -258,8 +270,22 @@ CHIP_ERROR PersistentStorageOperationalKeystore::CommitOpKeypairForFabric(Fabric
     VerifyOrReturnError(IsValidFabricIndex(fabricIndex) && (fabricIndex == mPendingFabricIndex), CHIP_ERROR_INVALID_FABRIC_INDEX);
     VerifyOrReturnError(mIsPendingKeypairActive == true, CHIP_ERROR_INCORRECT_STATE);
 
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Seed first: if the P-256 store then fails, undo it, so a fabric never ends up half-hybrid.
+    VerifyOrReturnError(mHasPendingAltSeed, CHIP_ERROR_INCORRECT_STATE);
+    ReturnErrorOnFailure(mStorage->SyncSetKeyValue(DefaultStorageKeyAllocator::FabricOpAltKeySeed(fabricIndex).KeyName(),
+                                                   mPendingAltSeed, sizeof(mPendingAltSeed)));
+#endif
+
     // Try to store persistent key. On failure, leave everything pending as-is
     CHIP_ERROR err = StoreOperationalKey(fabricIndex, mStorage, mPendingKeypair);
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    if (err != CHIP_NO_ERROR)
+    {
+        TEMPORARY_RETURN_IGNORED mStorage->SyncDeleteKeyValue(
+            DefaultStorageKeyAllocator::FabricOpAltKeySeed(fabricIndex).KeyName());
+    }
+#endif
     ReturnErrorOnFailure(err);
 
     // If we got here, we succeeded and can reset the pending key: next `SignWithOpKeypair` will use the stored key.
@@ -284,6 +310,11 @@ CHIP_ERROR PersistentStorageOperationalKeystore::RemoveOpKeypairForFabric(Fabric
     {
         RevertPendingKeypair();
     }
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Absent for classical-only fabrics; not-found is fine.
+    TEMPORARY_RETURN_IGNORED mStorage->SyncDeleteKeyValue(DefaultStorageKeyAllocator::FabricOpAltKeySeed(fabricIndex).KeyName());
+#endif
 
     CHIP_ERROR err = mStorage->SyncDeleteKeyValue(DefaultStorageKeyAllocator::FabricOpKey(fabricIndex).KeyName());
     if (err == CHIP_ERROR_PERSISTED_STORAGE_VALUE_NOT_FOUND)
@@ -317,6 +348,59 @@ CHIP_ERROR PersistentStorageOperationalKeystore::SignWithOpKeypair(FabricIndex f
 
     return SignWithStoredOpKey(fabricIndex, mStorage, message, outSignature);
 }
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+namespace {
+// The ML-DSA-44 keypair object is ~3.9 KB: keep it on the heap, not the (ESP32) CHIP task stack.
+template <typename Fn>
+CHIP_ERROR WithAltKeypairFromSeed(const uint8_t * seed, size_t seedLen, Fn && fn)
+{
+    DilithiumKeypair * kp = Platform::New<DilithiumKeypair>();
+    VerifyOrReturnError(kp != nullptr, CHIP_ERROR_NO_MEMORY);
+    CHIP_ERROR err = kp->InitializeFromSeed(seed, seedLen);
+    if (err == CHIP_NO_ERROR)
+    {
+        err = fn(*kp);
+    }
+    Platform::Delete(kp); // destructor wipes the secret key
+    return err;
+}
+} // namespace
+
+CHIP_ERROR PersistentStorageOperationalKeystore::GetPendingOpAltPublicKey(DilithiumPublicKey & outPublicKey) const
+{
+    VerifyOrReturnError(mHasPendingAltSeed, CHIP_ERROR_INCORRECT_STATE);
+    return WithAltKeypairFromSeed(mPendingAltSeed, sizeof(mPendingAltSeed),
+                                  [&](const DilithiumKeypair & kp) { return kp.Pubkey(outPublicKey); });
+}
+
+CHIP_ERROR PersistentStorageOperationalKeystore::SignWithOpAltKeypair(FabricIndex fabricIndex, const ByteSpan & message,
+                                                                      DilithiumSignature & outSignature) const
+{
+    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    VerifyOrReturnError(IsValidFabricIndex(fabricIndex), CHIP_ERROR_INVALID_FABRIC_INDEX);
+    auto sign = [&](const DilithiumKeypair & kp) { return kp.Sign(message.data(), message.size(), outSignature); };
+
+    // Same selection rule as SignWithOpKeypair: an activated pending key overrides the stored one.
+    if (mIsPendingKeypairActive && (fabricIndex == mPendingFabricIndex))
+    {
+        VerifyOrReturnError(mHasPendingAltSeed, CHIP_ERROR_INTERNAL);
+        return WithAltKeypairFromSeed(mPendingAltSeed, sizeof(mPendingAltSeed), sign);
+    }
+
+    SensitiveDataBuffer<kDilithium_Seed_Length> seed;
+    uint16_t size = static_cast<uint16_t>(seed.Capacity());
+    CHIP_ERROR err =
+        mStorage->SyncGetKeyValue(DefaultStorageKeyAllocator::FabricOpAltKeySeed(fabricIndex).KeyName(), seed.Bytes(), size);
+    if (err == CHIP_ERROR_PERSISTED_STORAGE_VALUE_NOT_FOUND)
+    {
+        return CHIP_ERROR_KEY_NOT_FOUND; // classical-only fabric
+    }
+    ReturnErrorOnFailure(err);
+    VerifyOrReturnError(size == kDilithium_Seed_Length, CHIP_ERROR_INTERNAL);
+    return WithAltKeypairFromSeed(seed.ConstBytes(), size, sign);
+}
+#endif
 
 Crypto::P256Keypair * PersistentStorageOperationalKeystore::AllocateEphemeralKeypairForCASE()
 {

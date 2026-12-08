@@ -1,4 +1,6 @@
 /build/
 /sdkconfig
+/build-classical/
+/build-tcp/
 /sdkconfig.old
 main/insights_auth_key.txt

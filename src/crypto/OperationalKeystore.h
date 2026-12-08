@@ -18,6 +18,10 @@
 #pragma once
 
 #include <crypto/CHIPCryptoPAL.h>
+#include <crypto/CryptoBuildConfig.h>
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+#include <crypto/CHIPCryptoPALPQC.h>
+#endif
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
 #include <lib/support/Span.h>
@@ -220,6 +224,28 @@ public:
      */
     virtual CHIP_ERROR SignWithOpKeypair(FabricIndex fabricIndex, const ByteSpan & message,
                                          Crypto::P256ECDSASignature & outSignature) const = 0;
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // ==== Hybrid PQC: ML-DSA operational ("alt") key, lifecycle-bound to the P-256 op key ====
+    // NewOpKeypairForFabric also creates a pending ML-DSA key; Commit/Revert/Remove apply to both.
+    // Keystores without PQC support keep these defaults, and their fabrics stay classical-only.
+
+    /** Public half of the pending ML-DSA key from the last NewOpKeypairForFabric (sent in CSRResponse). */
+    virtual CHIP_ERROR GetPendingOpAltPublicKey(Crypto::DilithiumPublicKey & outPublicKey) const
+    {
+        return CHIP_ERROR_NOT_IMPLEMENTED;
+    }
+
+    /**
+     * ML-DSA counterpart of SignWithOpKeypair (same pending-vs-committed key selection rules).
+     * CHIP_ERROR_KEY_NOT_FOUND = no ML-DSA key for this fabric (classical-only); CASE then sends ECDSA only.
+     */
+    virtual CHIP_ERROR SignWithOpAltKeypair(FabricIndex fabricIndex, const ByteSpan & message,
+                                            Crypto::DilithiumSignature & outSignature) const
+    {
+        return CHIP_ERROR_KEY_NOT_FOUND;
+    }
+#endif
 
     /**
      * @brief Create an ephemeral keypair for use in session establishment.

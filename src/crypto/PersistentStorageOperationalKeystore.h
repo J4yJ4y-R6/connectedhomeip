@@ -92,6 +92,11 @@ public:
     Crypto::P256Keypair * AllocateEphemeralKeypairForCASE() override;
     void ReleaseEphemeralKeypair(Crypto::P256Keypair * keypair) override;
     CHIP_ERROR MigrateOpKeypairForFabric(FabricIndex fabricIndex, OperationalKeystore & operationalKeystore) const override;
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    CHIP_ERROR GetPendingOpAltPublicKey(Crypto::DilithiumPublicKey & outPublicKey) const override;
+    CHIP_ERROR SignWithOpAltKeypair(FabricIndex fabricIndex, const ByteSpan & message,
+                                    Crypto::DilithiumSignature & outSignature) const override;
+#endif
 
 protected:
     void ResetPendingKey()
@@ -104,7 +109,17 @@ protected:
         mIsExternallyOwnedKeypair = false;
         mIsPendingKeypairActive   = false;
         mPendingFabricIndex       = kUndefinedFabricIndex;
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+        Crypto::ClearSecretData(mPendingAltSeed, sizeof(mPendingAltSeed));
+        mHasPendingAltSeed = false;
+#endif
     }
+
+#if CHIP_CRYPTO_PQC && CHIP_CRYPTO_PQC_DILITHIUM
+    // Only the 32-byte FIPS 204 seed is kept/persisted; the ML-DSA keypair is regenerated per use.
+    uint8_t mPendingAltSeed[Crypto::kDilithium_Seed_Length] = {};
+    bool mHasPendingAltSeed                                 = false;
+#endif
 
     PersistentStorageDelegate * mStorage = nullptr;
 

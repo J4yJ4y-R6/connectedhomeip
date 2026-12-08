@@ -37,6 +37,11 @@
 #include <lib/support/CodeUtils.h>
 #include <lib/support/Span.h>
 
+// Build-time switch (GN arg chip_example_omit_icac): issue NOCs straight from the RCAC, no ICAC.
+#ifndef CHIP_CONFIG_EXAMPLE_OMIT_ICAC
+#define CHIP_CONFIG_EXAMPLE_OMIT_ICAC 0
+#endif
+
 namespace chip {
 namespace Controller {
 
@@ -71,6 +76,15 @@ public:
     void SetAlwaysOmitIcac(bool enabled) { mAlwaysOmitIcac = enabled; }
 
     void SetFabricIdForNextNOCRequest(FabricId fabricId) override { mNextFabricId = fabricId; }
+
+#if CHIP_PQC_NOC_ALTSIG
+    // Consumed (and cleared) by the next GenerateNOCChainAfterValidation.
+    void SetAltSubjectPublicKeyForNextNOCRequest(const Crypto::DilithiumPublicKey & altPublicKey) override
+    {
+        mNextAltSubjectPublicKey    = altPublicKey;
+        mHasNextAltSubjectPublicKey = true;
+    }
+#endif
 
     void SetCATValuesForNextNOCRequest(CATValues cats) { mNextCATs = cats; }
 
@@ -125,13 +139,21 @@ private:
     NodeId mNextAvailableNodeId          = 1;
     PersistentStorageDelegate * mStorage = nullptr;
     bool mUseMaximallySizedCerts         = false;
-    bool mAlwaysOmitIcac                 = false;
+    bool mAlwaysOmitIcac                 = CHIP_CONFIG_EXAMPLE_OMIT_ICAC;
 
     NodeId mNextRequestedNodeId = 1;
     FabricId mNextFabricId      = 1;
     CATValues mNextCATs         = kUndefinedCATs;
     bool mNodeIdRequested       = false;
     uint64_t mIndex             = 0;
+
+#if CHIP_PQC_NOC_ALTSIG
+    // Hybrid PQC: the root's ML-DSA key (persisted as its 32-byte seed) alt-signs every cert, and
+    // the chain is always RCAC -> NOC (the ICAC has no ML-DSA key, so it is omitted).
+    Crypto::DilithiumKeypair mRootAltIssuer;
+    Crypto::DilithiumPublicKey mNextAltSubjectPublicKey;
+    bool mHasNextAltSubjectPublicKey = false;
+#endif
 };
 
 } // namespace Controller

@@ -46,6 +46,33 @@ declare_args() {
   # see https://www.nxp.com/products/nxp-product-information/nxp-product-programs/edgelock-secure-enclave:EDGELOCK-SECURE-ENCLAVE
   # to get more information.
   chip_with_imx_ele = false
+
+  # Experimental post-quantum crypto support (ML-KEM / ML-DSA)
+  chip_crypto_pqc = false
+
+  # Hybrid ML-DSA: NOC/RCAC carry an ML-DSA public key + issuer alt-signature,
+  # the operational keystore holds a per-fabric ML-DSA seed, and CASE Sigma2/Sigma3
+  # carry an ML-DSA signature made with the NOC-certified key (verified fail-closed
+  # on hybrid fabrics). ML-DSA-44 sign needs ~19 KB stack (mldsa-native, REDUCE_RAM
+  # on ESP32). Off by default on host; the ESP32 build turns it on
+  # (MATTERBENCH_PQC_DILITHIUM). Both peers must agree on the setting.
+  chip_crypto_pqc_dilithium = false
+
+  # PQC security level. Kyber K: 2 = ML-KEM-512, 3 = ML-KEM-768, 4 = ML-KEM-1024.
+  # Dilithium mode: 2/3/5 = ML-DSA-44/65/87. Default: smallest set.
+  # Both peers must be built with the same values.
+  chip_pqc_kyber_k = 2
+  chip_pqc_dilithium_mode = 2
+
+  # Example operational credentials issuer (chip-tool, tests) signs the NOC
+  # directly with the RCAC, so CASE Sigma2/Sigma3 carry no ICAC.
+  chip_example_omit_icac = false
+
+  # Establish CASE sessions over TCP (Matter 1.4 large-payload transport) instead
+  # of UDP, so PQC handshake messages are not IP-fragmented. PASE stays on UDP.
+  chip_pqc_use_tcp = false
+  # If building with an external PQC provider (liboqs or custom), set to true
+  chip_external_pqc = false
 }
 
 if (chip_crypto == "") {
